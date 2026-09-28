@@ -151,10 +151,11 @@ object LogReporter {
             runCatching {
                 crashing = true
                 val trace = error.stackTraceToString()
-                log.error("CRASH · ${error.javaClass.simpleName}: ${error.message}", trace)
                 // Si scrive adesso, sul filo che sta morendo: qui c'è tempo per il disco, la
-                // rete è per il prossimo avvio.
+                // rete è per il prossimo avvio. Prima la traccia, che è piccola: se a mancare è
+                // la memoria, è l'unica cosa che si riesce ancora a salvare.
                 File(app.filesDir, LAST_CRASH).writeText(trace)
+                log.error("CRASH · ${error.javaClass.simpleName}: ${error.message}", trace)
                 // Senza memoria non si costruisce un testo da megabyte: bastano le ultime righe.
                 val snapshot = if (error is OutOfMemoryError) {
                     log.entries.value.takeLast(OOM_SNAPSHOT_LINES).joinToString("\n") { it.toText() }

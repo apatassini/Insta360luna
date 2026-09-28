@@ -1363,6 +1363,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Pausa fra una lettura e l'altra: la camera salva una foto in poco più di un secondo. */
     private val FILE_SETTLE_DELAY_MS = 1_500L
 
+    /** Letture dell'elenco dei file prima di una panoramica, prima di arrendersi. */
+    private val BEFORE_LIST_ATTEMPTS = 3
+
     /** Il lato lungo dell'anteprima a dito alzato: abbastanza da giudicare com'e` venuta. */
     private val POINT_OF_VIEW_LONG_SIDE = 720
 
@@ -1840,13 +1843,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         container.log.warn("Risoluzione non abbassata: si scatta com'era", it.message)
                     }
             }
-            filesBeforePanorama = if (sequence.value.autoStitchPanorama) {
-                container.media.list().getOrElse { emptyList() }
-            } else {
-                emptyList()
-            }
+            filesBeforePanorama = if (sequence.value.autoStitchPanorama) listBeforePanorama() else emptyList()
             startRun()
         }
+    }
+
+    /**
+     * L'elenco dei file prima di scattare, con due riprove.
+     *
+     * Se non arrivava si partiva lo stesso con un elenco vuoto, e in silenzio: a fine giro ogni
+     * foto della scheda risultava «nuova» e l'unione si fermava senza che il log dicesse perché.
+     */
+    private suspend fun listBeforePanorama(): List<MediaItem> {
+        repeat(BEFORE_LIST_ATTEMPTS) { attempt ->
+            container.media.list()
+                .onSuccess { return it }
+                .onFailure {
+                    container.log.warn(
+                        "Elenco dei file prima della panoramica non letto (${attempt + 1} di $BEFORE_LIST_ATTEMPTS)",
+                        it.message,
+                    )
+                }
+            if (attempt < BEFORE_LIST_ATTEMPTS - 1) delay(FILE_SETTLE_DELAY_MS)
+        }
+        return emptyList()
     }
 
     /**
@@ -1861,6 +1881,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun awaitSettledFileList(
         baseline: Int,
         expected: Set<String>,
+        expectedCount: Int,
     ): Result<List<MediaItem>> {
         var previous = -1
         var latest: List<MediaItem> = emptyList()
@@ -1875,6 +1896,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return Result.success(listed)
             }
             val fresh = listed.size - baseline
+            // I nomi non si sanno, ma quanti file aspettarsi sì: uno per scatto riuscito. Con
+            // tutti presenti non c'è altro da aspettare; con uno in meno si aspetta anche se
+            // l'elenco sembra fermo, perché l'ultima foto può comparirci qualche secondo dopo.
+            if (expected.isEmpty() && fresh >= expectedCount) return Result.success(listed)
             _stitchState.value = StitchUiState.Working(
                 0f,
                 if (expected.isEmpty()) {
@@ -1884,7 +1909,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Aspetto che la camera finisca di salvare · $found di ${expected.size}"
                 },
             )
-            if (listed.size == previous && attempt > 0) return Result.success(listed)
+            // Due letture uguali bastano quando si aspettano dei nomi: se non ci sono ancora, non
+            // arriveranno. Senza nomi decide il conto, qui sopra.
+            if (expected.isNotEmpty() && listed.size == previous && attempt > 0) return Result.success(listed)
             previous = listed.size
         }
         return Result.success(latest)
@@ -2194,7 +2221,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .takeIf { it.size == shots.size }
                 .orEmpty()
                 .toSet()
-            val after = awaitSettledFileList(before.size, expected).getOrElse {
+            val after = awaitSettledFileList(before.size, expected, shots.size).getOrElse {
                 _stitchState.value = StitchUiState.Failed("Elenco dei file non disponibile: ${it.message}")
                 return@launch
             }

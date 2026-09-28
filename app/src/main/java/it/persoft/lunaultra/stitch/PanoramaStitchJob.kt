@@ -1065,6 +1065,19 @@ class PanoramaStitchJob(
             .filterNot { it.isVideo }
             .filterNot { it.path in known }
             .sortedWith(compareBy({ it.takenAtMs }, { it.name }))
+        if (fresh.size != angles.size) {
+            // Il messaggio a schermo dice solo i due numeri: per capire quale file manca, o
+            // quale è di troppo, servono i nomi e gli angoli, e il log è l'unico posto dove
+            // restano.
+            log.warn(
+                "Unione: ${fresh.size} foto nuove per ${angles.size} scatti",
+                "File sulla camera prima: ${before.size} · dopo: ${after.size}\n" +
+                    "Foto nuove: " + fresh.joinToString(" · ") { it.name }.ifEmpty { "nessuna" } + "\n" +
+                    "Scatti (pan/tilt): " + angles.joinToString(" · ") {
+                        "%.0f/%.0f".format(it.panDegrees, it.tiltDegrees)
+                    },
+            )
+        }
         require(fresh.size == angles.size) {
             "Trovate ${fresh.size} foto nuove per ${angles.size} scatti: non so quale sta dove"
         }

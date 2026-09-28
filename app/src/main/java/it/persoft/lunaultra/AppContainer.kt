@@ -33,7 +33,7 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
 
     private val appContext = context.applicationContext
 
-    val log = EventLog()
+    val log = EventLog.shared
 
     val settingsStore = JsonFileStore(
         file = File(appContext.filesDir, "settings.json"),

@@ -16,6 +16,7 @@ import it.persoft.lunaultra.data.GimbalSettings
 import it.persoft.lunaultra.data.PhotoSettings
 import it.persoft.lunaultra.data.LunaVideoProfiles
 import it.persoft.lunaultra.data.VideoSettings
+import it.persoft.lunaultra.diagnostics.LogReporter
 import it.persoft.lunaultra.diagnostics.WaypointImageVerifier
 import it.persoft.lunaultra.media.Favorites
 import it.persoft.lunaultra.media.MediaItem
@@ -341,7 +342,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * l'app all'avvio, senza arrivare a disegnare niente e senza lasciare traccia nel log.
      */
     init {
-        viewModelScope.launch { container.load() }
+        // L'invio del log si aggancia prima di tutto il resto: anche un errore durante il
+        // caricamento è un errore da raccontare.
+        LogReporter.install(application, container.log)
+        LogReporter.header = ::logHeader
+        viewModelScope.launch {
+            container.load()
+            // L'interruttore si legge dalle impostazioni caricate, non da quelle di serie: chi
+            // l'ha spento non deve veder partire niente nei primi istanti dopo l'avvio.
+            settings.collect { LogReporter.enabled = it.sendErrorLogs }
+        }
         observeNotifications()
         observeConnection()
         observeFinishedRuns()
@@ -503,6 +513,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onReadyToInstall(update.apk)
                     } else {
                         _update.value = UpdateUiState.UpToDate(sorgente)
+                        // Senza questa riga il log si fermava a «Cerco aggiornamenti» e non si
+                        // capiva se il controllo fosse finito, fallito o ancora in corso.
+                        container.log.info("AGGIORNAMENTI", "Nessun aggiornamento: è già l'ultima versione su $sorgente.")
                     }
                 }
                 .onFailure { error ->
@@ -2239,6 +2252,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Anche il servizio in primo piano guarda `_stitchState`, quindi vale la stessa
         // regola: da qui in giù, non dall'`init` in cima.
         observeForegroundService()
+        observeStitchFailures()
+    }
+
+    /**
+     * Un'unione fallita è un errore nel log, qualunque sia il punto in cui si è fermata.
+     *
+     * Il cartello «PANORAMICA NON UNITA» compariva a schermo e basta: se la lettura dell'elenco
+     * dei file non riusciva, nel log non restava niente, e l'errore visto sul campo non si
+     * poteva più ricostruire. Scritto qui come errore, fa anche partire il log verso l'archivio.
+     */
+    private fun observeStitchFailures() {
+        viewModelScope.launch {
+            _stitchState.collect { state ->
+                if (state is StitchUiState.Failed) container.log.error("PANORAMICA NON UNITA", state.reason)
+            }
+        }
     }
 
     private fun observeStitchVitals() {
@@ -3933,7 +3962,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun logHeader(): List<String> =
-        listOf(
+        LogReporter.appLines() + listOf(
             "camera: ${settings.value.host}:${settings.value.port}",
             "stato: ${connectionState.value}",
             "codice gimbal: ${LunaProtocolCodes.GIMBAL_CONTROL} (0x00E2)",
@@ -3943,7 +3972,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     fun showMessage(text: String) {
+        // Quello che si legge a schermo sta anche nel log: è la metà del racconto che mancava.
+        container.log.info("A schermo: $text")
         _message.value = text
+    }
+
+    /** L'interruttore in Impostazioni: il log parte da solo quando qualcosa va storto. */
+    fun setSendErrorLogs(enabled: Boolean) {
+        container.settingsStore.update { it.copy(sendErrorLogs = enabled) }
     }
 
     fun consumeMessage() {
@@ -3952,6 +3988,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        LogReporter.header = { emptyList() }
         container.wifiBinder.release()
     }
 

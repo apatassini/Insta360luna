@@ -18,7 +18,18 @@ plugins {
  */
 val buildNumber = (System.getenv("LUNA_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: "0")
     .toIntOrNull() ?: 0
-val gitSha = System.getenv("GITHUB_SHA") ?: "local"
+
+/**
+ * Il commit da cui esce la build. In CI lo dà GitHub; in locale lo si chiede a git, perché le
+ * build del sito si compilano qui e con "local" un log arrivato dal telefono non si sapeva con
+ * quale codice leggerlo. Senza git a portata resta "local".
+ */
+val gitSha = System.getenv("GITHUB_SHA") ?: runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrNull()?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "local"
 
 /**
  * Branch da cui esce questa build.
@@ -71,6 +82,20 @@ val signedByPersoft = persoftStore != null && persoftStorePassword != null &&
  */
 val firmaEsterna = !System.getenv("LUNA_FIRMA_ESTERNA").isNullOrBlank()
 
+/**
+ * Il token dell'archivio file Persoft, dove l'app manda da sola il log quando qualcosa va storto.
+ *
+ * Non sta nel repository, che è pubblico: si mette una riga `luna.archivio.token=…` nel
+ * `local.properties` della macchina che compila (già escluso da git), oppure la variabile
+ * d'ambiente LUNA_ARCHIVIO_TOKEN. Senza token la build esce lo stesso e l'invio resta spento.
+ */
+val archivioToken = (
+    Properties().apply {
+        val local = rootProject.file("local.properties")
+        if (local.isFile) local.inputStream().use { load(it) }
+    }.getProperty("luna.archivio.token") ?: System.getenv("LUNA_ARCHIVIO_TOKEN")
+).orEmpty().trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+
 android {
     namespace = "it.persoft.lunaultra"
     compileSdk = 35
@@ -88,6 +113,7 @@ android {
         // Con che chiave è uscito questo APK. Dal telefono non si vede in nessun altro modo, e
         // quando un aggiornamento viene rifiutato la prima domanda è proprio questa.
         buildConfigField("boolean", "SIGNED_BY_PERSOFT", "${signedByPersoft || firmaEsterna}")
+        buildConfigField("String", "ARCHIVIO_TOKEN", "\"$archivioToken\"")
     }
 
     /**

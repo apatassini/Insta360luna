@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import it.persoft.lunaultra.camera.ConnectionState
 import it.persoft.lunaultra.protocol.LunaProtocolCodes
 import it.persoft.lunaultra.BuildConfig
+import it.persoft.lunaultra.diagnostics.LogReporter
 import it.persoft.lunaultra.ui.MainViewModel
 import it.persoft.lunaultra.ui.UpdateUiState
 import it.persoft.lunaultra.update.UpdateChannel
@@ -840,6 +841,19 @@ fun SettingsScreen(viewModel: MainViewModel, onOpenDiagnostics: () -> Unit) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 LabeledValue("Eventi presenti", logEntries.size.toString())
+                ToggleRow(
+                    title = "Invia i log degli errori",
+                    subtitle = if (LogReporter.available) {
+                        "Quando qualcosa va storto il log parte da solo verso l'archivio Persoft, " +
+                            "appena c'è Internet. Niente password né posizioni"
+                    } else {
+                        "Non disponibile in questa build: è stata compilata senza il token dell'archivio"
+                    },
+                    checked = settings.sendErrorLogs && LogReporter.available,
+                    onCheckedChange = viewModel::setSendErrorLogs,
+                    icon = LunaIcons.Diagnostics,
+                    enabled = LogReporter.available,
+                )
                 Button(
                     onClick = { viewModel.saveLogToDownloads(context) },
                     enabled = logEntries.isNotEmpty(),

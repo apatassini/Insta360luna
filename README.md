@@ -637,8 +637,19 @@ eseguire.
 
 La scheda Diagnostica registra **ogni comando inviato e ogni risposta ricevuta**, con i byte
 grezzi e i campi protobuf decodificati. Il pulsante **Condividi** lo salva su file e lo allega:
-è il formato giusto per farlo analizzare, e l'intestazione porta host, stato, codice gimbal in
-uso, modello e firmware.
+è il formato giusto per farlo analizzare, e l'intestazione porta versione e commit dell'app,
+telefono, host, stato, codice gimbal in uso, modello e firmware.
+
+Il log è uno solo per tutta la vita dell'app: uscire col tasto Indietro non lo azzera più. E
+quando qualcosa va storto **parte da solo** verso l'archivio file Persoft
+(`servizi.persoft.it/fileapi`, cartella `log/AAAA-MM`): una riga di errore — una panoramica non
+unita, per esempio — un crash, o una chiusura anomala annotata da Android (app bloccata, crash
+nativo, memoria esaurita in primo piano). Se non c'è Internet, come collegati alla Luna, il file
+resta in coda e riparte appena c'è. Si spegne in Impostazioni → Diagnostica.
+
+Il token dell'archivio non sta nel repository: va in `local.properties` della macchina che
+compila, con la riga `luna.archivio.token=…`, oppure nella variabile d'ambiente
+`LUNA_ARCHIVIO_TOKEN`. Una build senza token esce lo stesso, con l'invio spento.
 
 ### In parallelo: le notifiche
 

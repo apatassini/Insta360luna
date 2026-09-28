@@ -246,6 +246,15 @@ data class AppSettings(
     val updateChannel: UpdateChannel = UpdateChannel.PERSOFT,
 
     /**
+     * Quando qualcosa va storto il log parte da solo verso l'archivio Persoft.
+     *
+     * Acceso di serie: il log che serve è quello del momento dell'errore, e chiederlo dopo vuol
+     * dire averlo già perso. Dentro non ci sono password né posizioni: solo cosa ha fatto l'app
+     * e cosa ha risposto la camera.
+     */
+    val sendErrorLogs: Boolean = true,
+
+    /**
      * A unione riuscita, cancellare gli scatti temporanei e il job? Spento di serie: con le
      * foto che restano, lo stesso job si può rilanciare quante volte serve — è il banco di
      * prova dell'unione, senza dover riscattare niente.

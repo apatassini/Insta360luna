@@ -64,10 +64,19 @@ class EventLog(private val capacity: Int = 12_000) {
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = _entries
 
+    /**
+     * Chi vuole sapere di un errore nel momento in cui succede: l'invio automatico del log.
+     *
+     * Viene chiamato sul thread che scrive la riga, quindi deve solo prendere nota e tornare.
+     */
+    @Volatile
+    var onError: ((LogEntry) -> Unit)? = null
+
     fun log(level: LogLevel, message: String, detail: String? = null, imageJpeg: ByteArray? = null) {
         // La copia rende l'entry immutabile anche se il buffer del JPEG viene riutilizzato.
         val entry = LogEntry(System.currentTimeMillis(), level, message, detail, imageJpeg?.copyOf())
         _entries.update { current -> trim(current + entry) }
+        if (level == LogLevel.ERROR) onError?.invoke(entry)
     }
 
     /** Toglie il necessario per rientrare nella capienza, sacrificando prima il traffico. */
@@ -103,4 +112,15 @@ class EventLog(private val capacity: Int = 12_000) {
 
     /** Testo completo, con dettagli: è questo che si condivide per farlo analizzare. */
     fun exportText(): String = _entries.value.joinToString("\n") { it.toText() }
+
+    companion object {
+        /**
+         * Il log dell'app: uno per processo, non uno per schermata.
+         *
+         * Stava dentro il ViewModel, e il ViewModel muore anche senza nessun crash: basta uscire
+         * col tasto Indietro, o che Android ricrei l'attività. Alla riapertura il log ripartiva
+         * vuoto, e l'errore di un minuto prima — una panoramica non unita — non c'era più.
+         */
+        val shared: EventLog by lazy { EventLog() }
+    }
 }

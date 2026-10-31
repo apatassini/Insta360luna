@@ -5,6 +5,7 @@ import it.persoft.lunaultra.camera.PtzState
 import it.persoft.lunaultra.data.AppSettings
 import it.persoft.lunaultra.data.GimbalCalibrationProfile
 import it.persoft.lunaultra.net.EventLog
+import it.persoft.lunaultra.protocol.LunaMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,12 +20,14 @@ import kotlin.math.min
 import kotlin.math.sign
 
 /**
- * Pilota il gimbal e mantiene una stima della posizione corrente.
+ * Pilota il gimbal e mantiene la posizione corrente.
  *
- * Sulla Luna Ultra la posizione reale non è leggibile: la notifica PTZ è identificata solo per
- * numero, non per contenuto. La stima usa quindi dead reckoning, integrando le velocità
- * comandate — sufficiente a memorizzare i waypoint e a ripercorrerli in modo ripetibile.
- * Se un giorno la notifica verrà decodificata, [onCameraPosition] la sostituisce al dato stimato.
+ * Due strade, a seconda del firmware. Dove la camera conosce le azioni 5 e 6 di
+ * `GIMBAL_CONTROL` la posizione si **legge** (GET_ANGLE) e gli scatti fotografici ci vanno
+ * **a gradi** (SET_ANGLE): è [absolute]. Dove non le conosce la posizione è una stima, per
+ * dead reckoning, integrando le velocità comandate — sufficiente a memorizzare i waypoint e a
+ * ripercorrerli in modo ripetibile. Ogni lettura vera passa da [onCameraPosition] e sostituisce
+ * la stima.
  */
 class GimbalController(
     private val commands: LunaCommands,
@@ -32,6 +35,8 @@ class GimbalController(
     private val calibration: StateFlow<GimbalCalibrationProfile>,
     private val log: EventLog,
     private val scope: CoroutineScope,
+    /** Se il gimbal dorme, secondo l'ultima notifica 8302. */
+    private val gimbalAsleep: () -> Boolean = { false },
 ) {
 
     private val _position = MutableStateFlow(PtzState())
@@ -87,10 +92,167 @@ class GimbalController(
     private var panDutyAccumulator = 0f
     private var tiltDutyAccumulator = 0f
 
+    /**
+     * Se la camera sa dire dove si trova il gimbal e andarci da sola: null finché non l'abbiamo
+     * chiesto, poi vero o falso. Si riazzera a ogni connessione, perché la camera dall'altra
+     * parte può essere stata aggiornata nel frattempo.
+     */
+    private val _absolute = MutableStateFlow<Boolean?>(null)
+    val absolute: StateFlow<Boolean?> = _absolute
+
     /** Aggiorna la stima con un dato reale letto dalla camera. */
     fun onCameraPosition(state: PtzState) {
         _position.value = state
         appliedSinceNanos = System.nanoTime()
+    }
+
+    /** Da chiamare a ogni nuova connessione: il firmware dall'altra parte può essere cambiato. */
+    fun forgetAbsolute() {
+        _absolute.value = null
+    }
+
+    /**
+     * Chiede alla camera dove si trova il gimbal e aggiorna la posizione; null se non lo sa.
+     *
+     * La prima risposta decide anche [absolute]: un corpo con gli angoli vuol dire firmware che
+     * conosce GET_ANGLE, un corpo vuoto vuol dire che non la conosce — i firmware vecchi
+     * rispondono `200` vuoto a qualunque azione. Un timeout non decide niente: può essere la
+     * rete, e si richiede alla volta dopo.
+     */
+    suspend fun readAngle(silent: Boolean = true): PtzState? {
+        val angle = commands.gimbalGetAngle(silent).getOrElse { return null }
+        if (angle == null) {
+            if (_absolute.value == null) {
+                _absolute.value = false
+                log.info(
+                    "Il gimbal non dice dove si trova",
+                    "La camera risponde a GET_ANGLE senza angoli: questo firmware non la conosce. " +
+                        "Si resta sulla navigazione a stima.",
+                )
+            }
+            return null
+        }
+        val state = appFrame(angle)
+        if (_absolute.value != true) {
+            _absolute.value = true
+            log.info(
+                "Il gimbal dice dove si trova",
+                "GET_ANGLE risponde: pan %.1f° · tilt %.1f°. Da qui gli scatti fotografici vanno a gradi."
+                    .format(state.pan, state.tilt),
+            )
+        }
+        onCameraPosition(state)
+        return state
+    }
+
+    /** Vero se la camera sa andare a un angolo; alla prima domanda lo chiede a lei. */
+    suspend fun absoluteAvailable(): Boolean {
+        if (_absolute.value == null) readAngle()
+        return _absolute.value == true
+    }
+
+    /** L'angolo della camera nel sistema dell'app: pan srotolato oltre ±180°, versi come la levetta. */
+    private fun appFrame(angle: LunaMessages.GimbalAngle): PtzState {
+        val cfg = settings.value.gimbal
+        return PtzState(
+            pan = applySign(panFromCameraYaw(angle.yawDeg), cfg.invertPan),
+            tilt = applySign(angle.pitchDeg, cfg.invertTilt),
+            fromCamera = true,
+            lastUpdateMs = System.currentTimeMillis(),
+        )
+    }
+
+    private fun applySign(value: Float, invert: Boolean): Float = if (invert) -value else value
+
+    /**
+     * Porta il gimbal a [targetPan]/[targetTilt] col comando di posizione della camera, e
+     * aspetta di vederlo arrivare rileggendo l'angolo. Restituisce la posa letta all'arrivo.
+     *
+     * Il bersaglio lo raggiunge la camera da sola, alla sua velocità piena: niente curva di
+     * velocità, niente taratura, niente stima. Un bersaglio fuori corsa — un tilt sotto il fine
+     * corsa, per esempio — la camera lo accetta e si ferma dove può: lì il gimbal smette di
+     * muoversi senza arrivare, e si restituisce la posa vera, con un avviso. È quella che va
+     * scritta accanto alla foto, non il bersaglio.
+     */
+    suspend fun moveToAngle(targetPan: Float, targetTilt: Float): Result<PtzState> {
+        if (gimbalAsleep()) wake("la camera dice che il gimbal dorme")
+        val first = moveToAngleOnce(targetPan, targetTilt)
+        if (first.exceptionOrNull() !is GimbalNotMovingException) return first
+        // Addormentato senza che la notifica sia arrivata: la camera risponde e rilegge
+        // l'ultimo angolo, ma la testa non si muove. Svegliato, il comando funziona.
+        wake(first.exceptionOrNull()?.message ?: "il gimbal non si è mosso")
+        return moveToAngleOnce(targetPan, targetTilt)
+    }
+
+    /** Sveglia il gimbal e aspetta che finisca di rimettersi in posa: prima, i comandi vanno persi. */
+    private suspend fun wake(reason: String) {
+        log.info("Sveglio il gimbal", "$reason: comando 118 «mirino», poi %.1f s di attesa.".format(WAKE_SETTLE_MS / 1000f))
+        commands.wakeGimbal().onFailure { log.warn("Risveglio del gimbal non inviato", it.message) }
+        delay(WAKE_SETTLE_MS)
+    }
+
+    private class GimbalNotMovingException(message: String) : IllegalStateException(message)
+
+    private suspend fun moveToAngleOnce(targetPan: Float, targetTilt: Float): Result<PtzState> {
+        stop()
+        val cfg = settings.value.gimbal
+        val yaw = cameraYawFromPan(applySign(targetPan, cfg.invertPan))
+        val pitch = applySign(targetTilt, cfg.invertTilt)
+        val accepted = commands.gimbalSetAngle(pitch, yaw).getOrElse { return Result.failure(it) }
+            ?: return Result.failure(
+                IllegalStateException("La camera ha rifiutato l'angolo pan %.1f° · tilt %.1f°".format(targetPan, targetTilt)),
+            )
+        val start = appFrame(accepted)
+        val distance = max(abs(targetPan - start.pan), abs(targetTilt - start.tilt))
+        val timeoutMs = (distance / ABSOLUTE_SLOWEST_DEG_PER_SEC * 1000f).toLong() + ABSOLUTE_TIMEOUT_MARGIN_MS
+        val startedAt = System.nanoTime()
+        var last = start
+        var stillSinceMs = 0L
+        var everMoved = false
+        while (true) {
+            delay(ANGLE_POLL_MS)
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            val angle = commands.gimbalGetAngle(silent = true).getOrNull()
+            if (angle != null) {
+                val now = appFrame(angle)
+                onCameraPosition(now)
+                val panError = abs(now.pan - targetPan)
+                val tiltError = abs(now.tilt - targetTilt)
+                if (angle.settled && panError <= ARRIVAL_TOLERANCE_DEG && tiltError <= ARRIVAL_TOLERANCE_DEG) {
+                    return Result.success(now)
+                }
+                val moved = max(abs(now.pan - last.pan), abs(now.tilt - last.tilt))
+                last = now
+                if (moved > STILL_THRESHOLD_DEG) everMoved = true
+                if (moved > STILL_THRESHOLD_DEG || elapsedMs < STALL_GRACE_MS) {
+                    stillSinceMs = elapsedMs
+                } else if (elapsedMs - stillSinceMs >= STALL_WINDOW_MS) {
+                    if (!everMoved && distance > ARRIVAL_TOLERANCE_DEG * 4) {
+                        return Result.failure(
+                            GimbalNotMovingException(
+                                "La camera ha accettato l'angolo pan %.1f° · tilt %.1f° ma il gimbal non si è mosso"
+                                    .format(targetPan, targetTilt),
+                            ),
+                        )
+                    }
+                    log.warn(
+                        "Gimbal fermo prima del bersaglio",
+                        ("Chiesto pan %.1f° · tilt %.1f°, fermo a pan %.1f° · tilt %.1f°: fuori dalla corsa " +
+                            "di questa camera. Lo scatto si fa lì, e l'angolo scritto è quello vero.")
+                            .format(targetPan, targetTilt, now.pan, now.tilt),
+                    )
+                    return Result.success(now)
+                }
+            }
+            if (elapsedMs > timeoutMs) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Il gimbal non è arrivato a pan %.1f° · tilt %.1f° entro %.1f s (ultima lettura %.1f° · %.1f°)"
+                            .format(targetPan, targetTilt, timeoutMs / 1000f, last.pan, last.tilt),
+                    ),
+                )
+            }
+        }
     }
 
     /** Azzera/forza la posizione stimata (usato quando la camera non espone il PTZ). */
@@ -238,7 +400,8 @@ class GimbalController(
             val result = commands.gimbalAction(cfg.selfieActionCode)
             if (result.isSuccess) {
                 delay(RECENTER_SETTLE_MS)
-                setEstimated(0f, 0f)
+                // Dove la camera lo dice, il lato selfie è a 180°, non a uno zero nuovo.
+                if (_absolute.value != true || readAngle() == null) setEstimated(0f, 0f)
                 _selfieEngaged.value = !_selfieEngaged.value
             }
             return result
@@ -275,6 +438,17 @@ class GimbalController(
      * se fosse sbagliata di qualche decina di gradi il margine fino ai 90° la assorbe.
      */
     suspend fun returnToBootZero(): Result<Unit> {
+        if (absoluteAvailable()) {
+            // Con gli angoli veri lo zero di accensione è un punto come un altro: la camera ci
+            // va da sola, da qualunque lato si trovi, senza passare dal ricentraggio.
+            val reached = moveToAngle(0f, 0f)
+            if (reached.isSuccess) {
+                _selfieEngaged.value = false
+                log.info("Gimbal riportato allo zero di accensione", "A gradi, col comando di posizione della camera.")
+                return Result.success(Unit)
+            }
+            log.warn("Zero a gradi non riuscito, ripiego sul ricentraggio", reached.exceptionOrNull()?.message)
+        }
         integrateAppliedUntilNow()
         val current = _position.value
         if (abs(recenterLandsAtPan(current.pan)) > 0f) {
@@ -312,9 +486,8 @@ class GimbalController(
      * Porta il gimbal verso [targetPan]/[targetTilt] nell'arco di [stepSeconds], calcolando la
      * velocità necessaria a coprire l'errore residuo nel tempo del tick.
      *
-     * Il movimento è solo a velocità: il comando di posizione assoluta
-     * (`PHONE_COMMAND_SET_PTZ_OPTION`) esiste per nome ma non se ne conosce il numero, quindi
-     * non c'è modo di inviarlo.
+     * È la strada dei movimenti con una durata — video, timelapse, avvicinamenti lenti — che
+     * il comando di posizione della camera non sa fare: quello va sempre alla velocità piena.
      */
     suspend fun driveTo(targetPan: Float, targetTilt: Float, stepSeconds: Float): Result<Unit> {
         integrateAppliedUntilNow()
@@ -363,11 +536,18 @@ class GimbalController(
         stop()
         val previous = overrideProfile
         overrideProfile = profileOverride
-        try {
-            return moveToPositionInternal(targetPan, targetTilt, minimumSeconds, tickHz)
+        val moved = try {
+            moveToPositionInternal(targetPan, targetTilt, minimumSeconds, tickHz)
         } finally {
             overrideProfile = previous
         }
+        // La corsa a velocità dà il tempo voluto; l'arrivo esatto lo dà la camera, quando sa
+        // farlo. Non durante la calibrazione, che misura proprio la corsa a velocità.
+        if (moved.isSuccess && profileOverride == null && absoluteAvailable()) {
+            moveToAngle(targetPan, targetTilt)
+                .onFailure { log.warn("Rifinitura a gradi non riuscita", it.message) }
+        }
+        return moved
     }
 
     private suspend fun moveToPositionInternal(
@@ -404,6 +584,16 @@ class GimbalController(
      * esattamente perché una panoramica sembrava non muovere la camera.
      */
     suspend fun moveToPositionAtMaximum(targetPan: Float, targetTilt: Float): Result<Unit> {
+        if (absoluteAvailable()) {
+            // A gradi, quando la camera lo sa fare: è la strada per cui non serve taratura.
+            // Se rifiuta, si ripiega sulla velocità invece di perdere lo scatto.
+            val reached = moveToAngle(targetPan, targetTilt)
+            if (reached.isSuccess) return Result.success(Unit)
+            log.warn(
+                "Spostamento a gradi non riuscito, ripiego sulla velocità",
+                reached.exceptionOrNull()?.message,
+            )
+        }
         stop()
         val cfg = settings.value.gimbal
         val profile = activeProfile()
@@ -591,6 +781,34 @@ class GimbalController(
 
         /** Il ricentraggio e il mezzo giro sono meccanici: vanno lasciati arrivare. */
         private const val RECENTER_SETTLE_MS = 2_500L
+
+        /** Ogni quanto si rilegge l'angolo durante uno spostamento a gradi: una lettura costa 20-40 ms. */
+        private const val ANGLE_POLL_MS = 80L
+
+        /** Entro questo scarto il gimbal è arrivato: la camera rilegge esattamente l'angolo chiesto. */
+        private const val ARRIVAL_TOLERANCE_DEG = 0.5f
+
+        /** Sotto questo spostamento fra due letture il gimbal è fermo. */
+        private const val STILL_THRESHOLD_DEG = 0.05f
+
+        /** La partenza arriva un decimo di secondo dopo il comando: prima, fermo non vuol dire niente. */
+        private const val STALL_GRACE_MS = 400L
+
+        /** Fermo così a lungo senza essere arrivato: il bersaglio è fuori corsa. */
+        private const val STALL_WINDOW_MS = 500L
+
+        /**
+         * Velocità più bassa su cui calcolare il tempo massimo: misurati 75-90 °/s, qui la metà
+         * per stare larghi. Un passo di 90° si assesta in 1,6 s.
+         */
+        private const val ABSOLUTE_SLOWEST_DEG_PER_SEC = 40f
+        private const val ABSOLUTE_TIMEOUT_MARGIN_MS = 3_000L
+
+        /**
+         * Dopo il risveglio la testa torna da sola in posa di riposo, circa un secondo dopo:
+         * un comando mandato prima va perso. Misurato sul firmware 1.1.22, due secondi bastano.
+         */
+        private const val WAKE_SETTLE_MS = 2_000L
     }
 }
 
@@ -639,4 +857,23 @@ internal fun selfiePanTarget(
     if (forward <= high) return forward
     if (backward >= low) return backward
     return if (high - start >= start - low) high else low
+}
+
+/**
+ * Dove la corsa del pan ha il buco: il fermo meccanico va da circa -125° a -58°, centrato a
+ * -92°. La camera dà lo yaw in `-180..180`, l'app conta il pan in un pezzo solo da -57° a
+ * +235°: si taglia nel buco, dove il gimbal non può stare.
+ */
+internal const val PAN_UNWRAP_CUT_DEG = -91.5f
+
+/** Lo yaw della camera (`-180..180`) come pan dell'app (`-91,5..268,5`). */
+internal fun panFromCameraYaw(yawDeg: Float): Float =
+    if (yawDeg < PAN_UNWRAP_CUT_DEG) yawDeg + 360f else yawDeg
+
+/** Il pan dell'app riportato allo yaw della camera, che non accetta niente fuori da ±180°. */
+internal fun cameraYawFromPan(panDeg: Float): Float {
+    var yaw = panDeg % 360f
+    if (yaw > 180f) yaw -= 360f
+    if (yaw < -180f) yaw += 360f
+    return yaw
 }

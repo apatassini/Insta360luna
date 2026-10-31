@@ -697,6 +697,47 @@ class LunaCommands(
         ).map { }
 
     /**
+     * Dove si trova il gimbal, letto dalla camera; null se questo firmware non lo sa dire.
+     *
+     * Passa da [CameraSession.requestRaw] e non da `request`: una risposta `08 01` da sola
+     * somiglierebbe a un messaggio `Error` con codice 1, e verrebbe scambiata per un rifiuto.
+     */
+    suspend fun gimbalGetAngle(silent: Boolean = false): Result<LunaMessages.GimbalAngle?> =
+        angleRequest(LunaMessages.gimbalGetAngle(), silent)
+
+    /**
+     * Manda il gimbal a un angolo assoluto, nel sistema della camera ([LunaMessages.gimbalSetAngle]).
+     *
+     * La risposta, se la camera accetta, è la posa di **partenza** con `grf = 1`; null vuol
+     * dire che ha rifiutato — fuori corsa, o firmware che l'azione non la conosce.
+     */
+    suspend fun gimbalSetAngle(pitchDeg: Float, yawDeg: Float): Result<LunaMessages.GimbalAngle?> =
+        angleRequest(LunaMessages.gimbalSetAngle(pitchDeg, yawDeg), silent = false)
+
+    /**
+     * Sveglia il gimbal dicendo alla camera che l'app è nel mirino (comando 118, stato 5).
+     *
+     * Il gimbal dorme a testa in giù finché un'app non entra nel mirino; da addormentato la
+     * camera rilegge l'ultimo angolo come se niente fosse e ignora i comandi. Misurato sul
+     * firmware 1.1.22: un secondo dopo il risveglio la testa torna da sola in posa di riposo, e
+     * un comando mandato in quel secondo va perso.
+     */
+    suspend fun wakeGimbal(): Result<Unit> =
+        session.request(
+            LunaProtocolCodes.SET_ACCESS_CAMERA_FILE_STATE,
+            LunaMessages.accessCameraFileState(LunaMessages.ACCESS_STATE_LIVE_VIEW),
+        ).map { }
+
+    private suspend fun angleRequest(body: ByteArray, silent: Boolean): Result<LunaMessages.GimbalAngle?> {
+        val frame = session.requestRaw(LunaProtocolCodes.GIMBAL_CONTROL, body, ANGLE_TIMEOUT_MS, silent)
+            .getOrElse { return Result.failure(it) }
+        if (frame.code == LunaProtocolCodes.RESPONSE_ERROR) {
+            return Result.failure(IllegalStateException("La camera ha rifiutato il comando del gimbal"))
+        }
+        return Result.success(LunaMessages.parseGimbalAngle(frame.payload))
+    }
+
+    /**
      * Imposta la velocità fisica del gimbal e aggiorna il contesto usato dalla camera.
      * Sono i due comandi consecutivi osservati da Insta360Linker; non è una semplice scala UI.
      */
@@ -753,6 +794,9 @@ class LunaCommands(
 
         /** Uno scatto può richiedere più tempo di un comando qualsiasi: HDR, posa lunga, salvataggio. */
         private const val PHOTO_TIMEOUT_MS = 15_000L
+
+        /** Lettura e invio di un angolo: misurati 20-40 ms sull'AP della camera, il resto è margine. */
+        private const val ANGLE_TIMEOUT_MS = 1_500L
 
         /**
          * Quanto si aspetta il verdetto vero di uno scatto. Dal vivo il rifiuto (8201) e

@@ -69,8 +69,15 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
     val commands = LunaCommands(session, settingsStore.state, log)
     val probe = CodeProbe(session, log)
     val preview = PreviewController(session, commands, settingsStore.state, wifiBinder, log, scope)
-    val gimbal = GimbalController(commands, settingsStore.state, calibrationStore.state, log, scope)
     val gimbalLimits = GimbalLimitMonitor(session.notifications, scope)
+    val gimbal = GimbalController(
+        commands,
+        settingsStore.state,
+        calibrationStore.state,
+        log,
+        scope,
+        gimbalAsleep = { gimbalLimits.asleep },
+    )
 
     /** Dove stava il telefono e quando: le coordinate da scrivere negli EXIF delle copie. */
     val positionStore = JsonFileStore(

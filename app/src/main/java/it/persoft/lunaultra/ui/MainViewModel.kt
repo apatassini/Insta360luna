@@ -587,6 +587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onSuccess {
                     learnCameraWifiPassword()
+                    syncGimbalFromCamera()
                     if (showFailure) showMessage("Luna Ultra connessa")
                     refreshStatus()
                     syncCameraMode()
@@ -740,12 +741,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.session.connect()
                 .onSuccess {
                     learnCameraWifiPassword()
+                    syncGimbalFromCamera()
                     showMessage("Riconnessa alla camera")
                     refreshStatus()
                     syncCameraMode()
                 }
                 .onFailure { container.log.warn("Riconnessione non riuscita: ${it.message}") }
         }
+    }
+
+    /**
+     * A ogni connessione si chiede alla camera dove si trova il gimbal.
+     *
+     * Due risposte in una: la posizione vera, al posto dello zero presunto, e se questo
+     * firmware sa andare a un angolo — da lì in poi gli scatti fotografici ci vanno a gradi.
+     */
+    private suspend fun syncGimbalFromCamera() {
+        container.gimbal.forgetAbsolute()
+        container.gimbal.readAngle(silent = false)
     }
 
     /**

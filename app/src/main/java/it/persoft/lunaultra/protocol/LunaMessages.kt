@@ -269,10 +269,10 @@ object LunaMessages {
     /**
      * Azioni del gimbal trasportate dal campo 1 di `GIMBAL_CONTROL`.
      *
-     * Tre valori misurati sulla Luna Ultra, non dedotti da un `.proto`: l'estrazione pubblica
-     * più completa (`RigacciOrg/insta360-wifi-api`) viene da una ONE RS e nel suo `MessageCode`
-     * il gimbal non esiste proprio — 78 `PHONE_COMMAND_*` e nessuno che lo nomini. Questi
-     * numeri vengono dalla camera vera, provati con la carta *Azioni del gimbal*.
+     * Le prime tre le abbiamo provate una a una sulla camera con la carta *Azioni del gimbal*.
+     * La 5 e la 6 vengono dallo schema `GimbalAction` dell'app ufficiale 2.34.5, estratto da
+     * `erik-sutton95/OpenInstaCine` e provato da loro sul firmware 1.1.15: l'app ufficiale non
+     * le manda mai, ma il firmware le esegue.
      */
     object GimbalAction {
         /** Vettore continuo della levetta: il payload porta anche il campo 2 con gli assi. */
@@ -297,6 +297,15 @@ object LunaMessages {
          * suo schermo, l'app non se ne accorge.
          */
         const val SELFIE_TOGGLE = 3
+
+        /**
+         * Vai a un angolo assoluto: campo 5 `Angle { float roll = 1; pitch = 2; yaw = 3 }`, in
+         * gradi rispetto all'impugnatura. La camera ci arriva da sola, alla sua velocità piena.
+         */
+        const val SET_ANGLE = 5
+
+        /** Leggi l'angolo: la risposta è `GimbalControlResp { grf = 1; roll = 2; pitch = 3; yaw = 4 }`. */
+        const val GET_ANGLE = 6
     }
 
     /**
@@ -307,6 +316,64 @@ object LunaMessages {
     fun gimbalAction(action: Int): ByteArray {
         require(action in 0..127) { "Azione gimbal fuori intervallo: $action" }
         return ProtoWriter().int32(1, action).toByteArray()
+    }
+
+    /**
+     * Porta il gimbal a [pitchDeg]/[yawDeg], nel sistema della camera: yaw positivo a destra,
+     * pitch positivo in su, yaw in `-180..180`. Il roll resta a zero.
+     *
+     * Gli assi a zero non si scrivono, come fa la classe generata dell'app: pitch 10 e yaw 30
+     * danno `08 05 2a 0a 15 00 00 20 41 1d 00 00 f0 41`, e lo zero-zero dà `08 05 2a 00`.
+     */
+    fun gimbalSetAngle(pitchDeg: Float, yawDeg: Float): ByteArray {
+        require(yawDeg in -180f..180f) { "Yaw fuori da -180…180: $yawDeg" }
+        return ProtoWriter()
+            .int32(1, GimbalAction.SET_ANGLE)
+            .message(5) {
+                if (pitchDeg != 0f) float(2, pitchDeg)
+                if (yawDeg != 0f) float(3, yawDeg)
+            }
+            .toByteArray()
+    }
+
+    /** `08 06`: chiede alla camera dove si trova il gimbal. */
+    fun gimbalGetAngle(): ByteArray = gimbalAction(GimbalAction.GET_ANGLE)
+
+    /** `SetAccessCameraFileState { AccessState state = 1 }`: `08 05` è «l'app è nel mirino». */
+    fun accessCameraFileState(state: Int): ByteArray = ProtoWriter().int32(1, state).toByteArray()
+
+    /** Lo stato che l'app ufficiale manda entrando nel mirino, e che sveglia il gimbal. */
+    const val ACCESS_STATE_LIVE_VIEW = 5
+
+    /**
+     * Angolo letto dalla camera.
+     *
+     * [settled] è `grf == 0` nella risposta a GET_ANGLE: la testa è sul bersaglio. Mentre viaggia,
+     * o se il bersaglio non è raggiungibile, la camera risponde 1. Alla SET_ANGLE risponde 1 con
+     * la posa di partenza se accetta, e un corpo vuoto se rifiuta.
+     */
+    data class GimbalAngle(val grf: Int, val rollDeg: Float, val pitchDeg: Float, val yawDeg: Float) {
+        val settled: Boolean get() = grf == 0
+    }
+
+    /**
+     * Legge `GimbalControlResp`; null se nel corpo non c'è nessun angolo.
+     *
+     * Attenzione ai numeri di campo: qui pitch è il 3 e yaw il 4, uno in più che nella richiesta.
+     * La camera scrive anche i campi a zero, ma un campo che manca vale zero lo stesso.
+     */
+    fun parseGimbalAngle(payload: ByteArray): GimbalAngle? {
+        if (payload.isEmpty()) return null
+        val reader = ProtoReader(payload)
+        val fields = reader.fields()
+        val hasAngle = fields.any { it.number in 2..4 && it is ProtoField.Fixed32 }
+        if (!hasAngle) return null
+        return GimbalAngle(
+            grf = reader.intOrNull(1) ?: 0,
+            rollDeg = reader.floatOrNull(2) ?: 0f,
+            pitchDeg = reader.floatOrNull(3) ?: 0f,
+            yawDeg = reader.floatOrNull(4) ?: 0f,
+        )
     }
 
     /** Zero hardware del firmware: non è il centro della corsa, è lo zero del corpo camera. */

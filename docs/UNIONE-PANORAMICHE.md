@@ -19,7 +19,11 @@ uniforme o a un motivo ripetuto.
 
 Qui **la posizione di ogni scatto è nota in gradi**, perché è l'app stessa ad aver mosso il
 gimbal, e il campo visivo dell'obiettivo è noto. Si parte quindi già allineati, e alle
-immagini resta solo il **residuo** da correggere.
+immagini resta solo il **residuo** da correggere. Sui firmware che conoscono `GET_ANGLE` quei
+gradi sono **letti dalla camera** a gimbal fermo, e il residuo è solo quello dell'ottica; sui
+vecchi sono quelli chiesti dal piano e raggiunti a stima, e il residuo comprende l'errore della
+taratura — che l'unione misura e gira al profilo del gimbal. Nel primo caso no: nel passaporto
+la scala vale 0, e il profilo non si tocca ([GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md), sezione 0).
 
 Questo vale per le panoramiche pianificate. Per le foto scelte a mano gli angoli non ci sono:
 si assume una fila a passi uguali e si cerca largo. È una situazione più difficile, ed è il

@@ -16,10 +16,11 @@ tirato fuori da foto vere di questo esemplare, e dice come.
 | | |
 |---|---|
 | Camera | Insta360 Luna Ultra |
-| Firmware verificato | **v1.0.288** |
+| Firmware verificato | **v1.0.288**; il gimbal a gradi su **v1.1.22** (31/10/2026) |
 | Indirizzo di controllo | `192.168.42.1:6666` (Wi-Fi della camera) |
 | Codice del comando gimbal | **226** (`0x00E2`) |
-| Notifica PTZ osservata | **8302** — codice quasi certo, contenuto **non decodificato** |
+| Notifica PTZ | **8302** = `GimbalStatus`: nove bandierine (fine corsa, stallo, sonno, temperatura…), **nessun angolo** |
+| Posizione del gimbal | azioni **5 `SET_ANGLE`** / **6 `GET_ANGLE`** del comando 226, sui firmware che le conoscono |
 | Telefono di prova | Adreno (TM) 750, texture fino a **16384 px**, heap Java **512 MB** (`largeHeap`), memoria di sistema libera tipica ~2,6 GB |
 
 Il telefono conta quanto la camera: le due unioni descritte in
@@ -109,15 +110,17 @@ Questa è, in una riga, la ragione per cui l'app legge i byte dopo la fine del J
 | **rollio** | sì | idem |
 | **pan** (rotazione orizzontale) | **no, e non ci può essere** | la gravità è simmetrica attorno alla verticale |
 | posizione del gimbal richiesta | sì, ma è *ciò che è stato chiesto* | l'app la conosce perché è lei a comandare |
-| posizione del gimbal **vera** | **no** | la camera non la comunica |
+| posizione del gimbal **vera** | **solo dal protocollo**, sui firmware recenti | `GET_ANGLE` (azione 6 del comando 226); nei file non c'è |
 
-L'ultima riga è il fatto più importante di tutto il progetto, ed è costato ore di ricerca
-prima di essere accettato: **la Luna Ultra non restituisce la posizione del gimbal**. La
-notifica 8302 esiste, arriva, e il suo contenuto non è stato decodificato; nella coda dei file
-il pan non c'è; nei tag EXIF non c'è.
+L'ultima riga è stata a lungo il fatto più importante di tutto il progetto: **la Luna Ultra
+non restituiva la posizione del gimbal**. La notifica 8302 arriva, ma porta solo bandierine
+(`GimbalStatus`); nella coda dei file il pan non c'è; nei tag EXIF non c'è. La posizione stava
+nello stesso comando del movimento, con un'azione che l'app ufficiale non manda mai:
+`GET_ANGLE`, e la sua sorella `SET_ANGLE` per andarci.
 
-Conseguenza diretta: il gimbal naviga **a stima** (`posizione += velocità × tempo`), e ogni
-errore sulla velocità si accumula. Vedi [GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md).
+Dove il firmware le conosce, gli scatti vanno a gradi e l'angolo scritto accanto alla foto è
+quello letto. Dove non le conosce, il gimbal naviga **a stima** (`posizione += velocità ×
+tempo`), e ogni errore sulla velocità si accumula. Vedi [GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md).
 
 ### 4.1 Il beccheggio non dichiarato
 

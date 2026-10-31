@@ -51,11 +51,21 @@ class GimbalLimitMonitor(
     var lastPtzFields: List<ProtoField.VarInt> = emptyList()
         private set
 
+    /**
+     * Il campo 5 della 8302 (`GimbalStatus.sleep`): vero quando il gimbal dorme. Da
+     * addormentato la camera continua a rileggere l'ultimo angolo, quindi è l'unico modo di
+     * sapere che quell'angolo non è più vero.
+     */
+    @Volatile
+    var asleep: Boolean = false
+        private set
+
     init {
         scope.launch {
             notifications.collect { frame ->
                 val signal = GimbalLimitSignal.from(frame) ?: return@collect
                 lastPtzFields = ProtoReader(frame.payload).fields().filterIsInstance<ProtoField.VarInt>()
+                asleep = ProtoReader(frame.payload).intOrNull(5) == 1
                 val now = System.nanoTime()
                 if (signal.pitchLimit) lastPitchLimitNanos.set(now)
                 if (signal.yawLimit) lastYawLimitNanos.set(now)

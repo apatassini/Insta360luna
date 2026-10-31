@@ -3,6 +3,7 @@ package it.persoft.lunaultra.timelapse
 import it.persoft.lunaultra.camera.CameraMode
 import it.persoft.lunaultra.camera.ExposureReading
 import it.persoft.lunaultra.camera.LunaCommands
+import it.persoft.lunaultra.camera.PtzState
 import it.persoft.lunaultra.data.AppSettings
 import it.persoft.lunaultra.data.GimbalCalibrationProfile
 import it.persoft.lunaultra.diagnostics.ImageVerification
@@ -87,17 +88,22 @@ private const val MIN_EXPOSURE_GUARD_MS = 300L
 private const val MAX_EXPOSURE_GUARD_MS = 2_000L
 
 /**
- * L'orientamento di uno scatto, come lo aveva chiesto il piano, e il file che ne è uscito.
+ * L'orientamento di uno scatto e il file che ne è uscito.
  *
  * [uri] arriva dalla risposta della camera allo scatto, che porta il percorso del file appena
  * scritto. Quando c'è, unire la panoramica non richiede di indovinare niente: si sa quale foto
  * sta a quale angolo. Manca sui firmware che rispondono a mani vuote, e allora si torna a
  * confrontare l'elenco dei file prima e dopo.
+ *
+ * [measured] dice da dove vengono i gradi. Vero: letti dalla camera (GET_ANGLE) col gimbal
+ * fermo sullo scatto, quindi veri. Falso: chiesti dal piano e raggiunti a stima, quindi
+ * sbagliati di quanto sbaglia la taratura — ed è proprio quello che l'unione misura.
  */
 data class ShotAngle(
     val panDegrees: Float,
     val tiltDegrees: Float,
     val uri: String? = null,
+    val measured: Boolean = false,
 )
 
 data class RunState(
@@ -516,7 +522,7 @@ class TimelapseEngine(
             // Dal secondo scatto in poi il gimbal è spesso già arrivato: si è mosso mentre la
             // camera salvava. Il richiamo resta perché è a vuoto se la posizione è già quella,
             // e non lo è se lo spostamento non era finito.
-            approachShot(target, sequence)
+            val actual = approachShot(target, sequence)
 
             _state.value = _state.value.copy(message = "Scatto ${done + 1}/$planned")
             val fired = fireShot(done + 1, planned, target)
@@ -552,8 +558,12 @@ class TimelapseEngine(
                 // Solo gli scatti riusciti: un angolo senza foto sfaserebbe
                 // l'accoppiamento fra angoli e file, e l'unione metterebbe ogni
                 // fotogramma nel posto del successivo.
-                shotAngles = _state.value.shotAngles +
-                    ShotAngle(target.pan, target.tilt, fired.uri),
+                shotAngles = _state.value.shotAngles + ShotAngle(
+                    panDegrees = actual?.pan ?: target.pan,
+                    tiltDegrees = actual?.tilt ?: target.tilt,
+                    uri = fired.uri,
+                    measured = actual != null,
+                ),
             )
         }
 
@@ -632,11 +642,18 @@ class TimelapseEngine(
         return null
     }
 
-    /** Va in posizione e aspetta che l'inerzia si esaurisca. A destinazione raggiunta è a vuoto. */
-    private suspend fun approachShot(target: PhotoTarget, sequence: TimelapseSequence) {
+    /**
+     * Va in posizione e aspetta che l'inerzia si esaurisca. A destinazione raggiunta è a vuoto.
+     *
+     * Restituisce la posa **letta** dalla camera a gimbal fermo, quando la camera la sa dire:
+     * è quella da scrivere accanto alla foto, anche se differisce dal bersaglio di qualche
+     * decimo o se il bersaglio era fuori corsa. Null dove la posizione è solo stimata.
+     */
+    private suspend fun approachShot(target: PhotoTarget, sequence: TimelapseSequence): PtzState? {
         gimbal.moveToPositionAtMaximum(target.pan, target.tilt)
             .getOrElse { throw IllegalStateException("Spostamento fotografico non riuscito: ${it.message}", it) }
         delay((sequence.settleSeconds * 1000).toLong().coerceAtLeast(0L))
+        return if (gimbal.absolute.value == true) gimbal.readAngle() else null
     }
 
     /**

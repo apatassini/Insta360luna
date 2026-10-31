@@ -47,13 +47,18 @@ scarica quello, misura andata e ritorno, poi elimina soltanto il clip temporaneo
 **Provato.** Chiedere alla camera dove si trova il gimbal: scansione dei codici di messaggio,
 lettura della notifica **8302** (che arriva davvero, e in corrispondenza dei movimenti).
 
-**Perché non funziona.** Il contenuto della 8302 non è stato decodificato, e nessuno dei
-progetti di reverse engineering pubblici lo ha fatto: la documentazione del buco nel protocollo
-di `Ripwords/insta360-luna-ultra-desktop` è esattamente il documento che dice che quei numeri
-non sono pubblici.
+**Perché non funzionava.** La 8302 non porta angoli: è `GimbalStatus`, nove bandierine
+(fine corsa di roll, pitch e yaw, stallo, sonno, temperatura alta e bassa, sbilanciamento,
+spegnimento), come dice lo schema dell'app 2.29 estratto da `iliakonnov/insta360-nas`. E
+`SET/GET_PTZ_OPTION` (72/73), l'altra pista, sono opzioni di fabbrica e diagnostica: nessun
+campo di angolo.
 
-**Cosa si fa invece.** Navigazione a stima, con la curva di velocità misurata direttamente dal
-giroscopio; le panoramiche possono ancora rifinirla a posteriori.
+**Cosa si fa invece.** La posizione c'era, ma in un posto che nessuno aveva guardato: dentro
+lo stesso comando del movimento, il 226, con due azioni che l'app ufficiale non manda mai —
+la **5 `SET_ANGLE`** e la **6 `GET_ANGLE`** (schema dell'app 2.34.5, trovato da
+`erik-sutton95/OpenInstaCine`). Sui firmware che le conoscono il gimbal va a gradi e dice dove
+si trova; sui vecchi rispondono vuote, e lì resta la navigazione a stima, con la curva di
+velocità misurata dal giroscopio. Dettagli in [GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md).
 
 ---
 

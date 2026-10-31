@@ -1,11 +1,91 @@
 # Il gimbal e la sua taratura
 
-Il gimbal della Luna Ultra si comanda con il codice **226** (`0x00E2`) e **non dice mai dove
-si trova**. Tutto quello che segue discende da questa mancanza.
+Il gimbal della Luna Ultra si comanda con il codice **226** (`0x00E2`). Sui firmware recenti lo
+stesso comando sa anche **andare a un angolo** e **dire dove si trova** (sezione 0); sui vecchi
+il gimbal **non dice mai dove si trova**, e tutto il resto di questo documento discende da
+quella mancanza.
 
-Codice: `gimbal/GimbalController.kt` (movimento e stima), `gimbal/GimbalCalibrator.kt` (il
-flusso), `gimbal/GimbalGyroMeter.kt` (registrazione e misura), `stitch/InstaTrailer.kt`
+Codice: `gimbal/GimbalController.kt` (movimento, angoli e stima), `gimbal/GimbalCalibrator.kt`
+(il flusso), `gimbal/GimbalGyroMeter.kt` (registrazione e misura), `stitch/InstaTrailer.kt`
 (lettura del sensore) e `data/GimbalCalibration.kt` (il profilo salvato).
+
+---
+
+## 0. A gradi: SET_ANGLE e GET_ANGLE
+
+Il campo 1 di `GIMBAL_CONTROL` porta un'azione. Oltre alle tre che usavamo (1 levetta,
+2 ricentra, 3 fronte/selfie) lo schema dell'app ufficiale 2.34.5 ne ha altre due, che l'app non
+manda mai ma il firmware esegue (trovate da `erik-sutton95/OpenInstaCine`, provate da loro sul
+firmware 1.1.15):
+
+| azione | corpo | risposta |
+|---|---|---|
+| **5 `SET_ANGLE`** | `08 05 2a <len> 15 <pitch float> 1d <yaw float>` | `grf = 1` e la posa di partenza se accetta; vuota se rifiuta |
+| **6 `GET_ANGLE`** | `08 06` | `GimbalControlResp { grf = 1; roll = 2; pitch = 3; yaw = 4 }` |
+
+- Gradi, **rispetto all'impugnatura**; yaw positivo a destra, pitch positivo in su. Lo zero è lo
+  stesso dell'app: il fronte all'accensione.
+- Nella richiesta pitch è il campo **2** di `Angle` e yaw il **3**; nella risposta pitch è il **3**
+  e yaw il **4**. Gli assi a zero non si scrivono.
+- Nella risposta a GET, `grf = 0` vuol dire arrivato; `1` in viaggio o bersaglio irraggiungibile.
+- Lo yaw della camera sta in ±180°; il pan dell'app in un pezzo solo da -57° a +235°. Si taglia
+  nel buco meccanico (-125°…-58°, centro -92°): `panFromCameraYaw`/`cameraYawFromPan`.
+- La camera va **sempre alla sua velocità piena** (75-90 °/s misurati da OpenInstaCine): il
+  comando non ha una durata.
+
+### Misurato su questa camera, firmware v1.1.22 (31/10/2026)
+
+Dal PC collegato al Wi-Fi della camera (`_temp\luna_angle_probe.py`, poi la prova dal vivo
+`GimbalAbsoluteLiveTest` con le classi dell'app):
+
+| prova | risultato |
+|---|---|
+| GET_ANGLE a riposo | pan 0,00° · tilt -2,6° (la posa di riposo), risposta in 10-30 ms |
+| levetta orizzontale +40 per 0,8 s | yaw **+17°**: il verso positivo della levetta è lo yaw positivo, come il pan dell'app |
+| tilt 15° · pan 30° | arrivato in **0,6 s**, riletto 15,00° · 30,01° |
+| tilt -20° · pan -40° | arrivato in **1,2 s**, riletto -20,00° · -40,01° |
+| pan 120° da 0° | arrivato in 2,1 s |
+| pan 200° (yaw -160°) da 120° | arrivato in 1,4 s, passando da 180° |
+| tilt 80° | arrivato in 1,4 s |
+| tilt -70° | **fermo a -54,5°**, `grf` resta 1 e la 8302 alza il fine corsa del pitch: il fine corsa basso di questo esemplare è -54,5°, non -57° |
+
+**Il gimbal dorme.** Finché un'app non entra nel mirino la testa sta giù e i comandi vanno
+persi: è il campo 5 (`sleep`) della notifica 8302. Da addormentato la camera **risponde lo
+stesso** a SET_ANGLE (con `grf` 0 o 1, a caso) e a GET_ANGLE rilegge l'ultimo angolo come se
+niente fosse: una lettura non basta a dire che il gimbal è lì. Lo sveglia il comando **118
+`SET_ACCESS_CAMERA_FILE_STATE` con stato 5 (mirino)**, quello che l'app ufficiale manda
+entrando nel mirino. Due dettagli misurati:
+
+- circa **un secondo dopo il risveglio** la testa torna da sola in posa di riposo, e un SET
+  mandato in quel secondo viene annullato: dopo il risveglio si aspettano 2 s;
+- senza anteprima video (dal PC) il gimbal si **riaddormenta dopo circa un minuto**. Col
+  telefono l'anteprima è accesa durante gli scatti, ma l'app non ci conta.
+
+Come lo usa l'app:
+
+- **A ogni connessione** chiede GET_ANGLE (`MainViewModel.syncGimbalFromCamera`): la posizione
+  diventa quella vera e `GimbalController.absolute` dice se questo firmware lo sa fare. Un corpo vuoto vuol dire
+  firmware vecchio, e resta la navigazione a stima.
+- **Gli scatti fotografici** (panoramiche e sequenze di foto) vanno a gradi:
+  `moveToPositionAtMaximum` manda SET_ANGLE e rilegge l'angolo ogni 80 ms finché `grf = 0`
+  ed entro 0,5°. Se la camera rifiuta, ripiega sulla velocità invece di perdere lo scatto.
+- **Il risveglio è automatico.** Prima di un SET, se l'ultima 8302 dice che il gimbal dorme
+  (`GimbalLimitMonitor.asleep`), l'app manda il 118 «mirino» e aspetta 2 s. E se la camera
+  accetta l'angolo ma la testa non si muove — addormentata senza che la notifica sia arrivata —
+  la sveglia e riprova una volta.
+- **Accanto a ogni foto va l'angolo riletto** a gimbal fermo, non il bersaglio (`ShotAngle.measured`).
+  Un bersaglio fuori corsa la camera lo accetta e si ferma dove può: lo scatto si fa lì, con
+  l'angolo vero e un avviso nel log.
+- **Quelle foto non toccano la taratura.** Nel passaporto EXIF la scala vale **0**, che vuol dire
+  «angoli letti dalla camera»: l'unione corregge la panoramica come sempre, ma non scrive niente
+  nel profilo, che serve solo alla navigazione a stima (sezioni 2-4).
+- **Lo zero di accensione** è un SET_ANGLE a 0/0, da qualunque lato. Dopo il mezzo giro fronte/selfie
+  la posizione si rilegge: il selfie è a 180°, non a uno zero nuovo.
+- **Gli spostamenti con una durata** — video, timelapse, il «vai al punto» con i secondi — restano
+  a velocità, perché SET_ANGLE va solo a fondo scala; all'arrivo un SET_ANGLE rifinisce la posa
+  esatta (non durante la calibrazione, che misura proprio la corsa a velocità).
+- Le letture ripetute durante uno spostamento non vanno nel log (`requestRaw(silent = true)`):
+  dieci al secondo coprirebbero tutto il resto. Il primo GET di ogni connessione sì.
 
 ---
 

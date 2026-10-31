@@ -83,6 +83,13 @@ object LunaProtocolCodes {
     const val GIMBAL_CONTROL = 0x00E2
 
     /**
+     * `PHONE_COMMAND_SET_ACCESS_CAMERA_FILE_STATE`: dice alla camera dove sta l'app
+     * (`AccessState`: 1 riposo, 2 esportazione, 3 scaricamento, 4 riproduzione, 5 mirino).
+     * Lo stato 5 **sveglia il gimbal**, che altrimenti dorme a testa in giù e ignora i comandi.
+     */
+    const val SET_ACCESS_CAMERA_FILE_STATE = 118
+
+    /**
      * Codici che la camera mette al posto del comando nelle risposte.
      *
      * L'estrazione descriveva una risposta che rimanda indietro il codice del comando; la Luna

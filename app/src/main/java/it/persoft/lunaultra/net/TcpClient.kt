@@ -51,6 +51,10 @@ class TcpClient(
     @Volatile
     var awaitsResponse: (Int) -> Boolean = { true }
 
+    /** Dice se la risposta a questo `requestId` va tenuta fuori dal log (letture ripetute). */
+    @Volatile
+    var silentResponse: (Int) -> Boolean = { false }
+
     @Volatile
     private var socket: Socket? = null
 
@@ -117,7 +121,7 @@ class TcpClient(
                     val emptyEcho = frame.code == LunaProtocolCodes.RESPONSE_OK &&
                         frame.payload.isEmpty() &&
                         !awaitsResponse(frame.requestId)
-                    if (frame.isCommandFrame && !quiet && !emptyEcho) {
+                    if (frame.isCommandFrame && !quiet && !emptyEcho && !silentResponse(frame.requestId)) {
                         log.rx(
                             "%s (%d) req=%d len=%dB".format(
                                 LunaProtocolCodes.describe(frame.code),

@@ -9,8 +9,10 @@ la **catena**.
 ## 1. I quattro momenti
 
 ```
-SCATTO                       il gimbal percorre la griglia, la camera scatta,
-                             ogni foto porta i suoi angoli nei tag
+SCATTO                       il gimbal percorre la griglia — a gradi, dove il
+                             firmware lo sa fare — la camera scatta, ogni foto
+                             porta nei tag i suoi angoli (letti dalla camera,
+                             o chiesti dal piano sui firmware vecchi)
    │
    ├─ JOB                    la panoramica diventa un lavoro in attesa: resta lì
    │                         finché non la si guarda. Niente parte da solo.

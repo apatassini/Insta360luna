@@ -37,6 +37,9 @@ data class PanoTag(
      * `misurata × scattoConQuesta / vigenteAdesso`: la prima volta vale la misura intera, la
      * seconda vale esattamente uno. Le foto scattate prima che questo campo esistesse valgono 1,
      * ed è giusto: prima di oggi la correzione non c'era e la taratura era davvero neutra.
+     *
+     * **Zero** vuol dire che gli angoli li ha letti la camera (GET_ANGLE): sono veri, la
+     * taratura a stima non c'entra, e l'unione non deve scrivere niente nel profilo del gimbal.
      */
     val panScale: Float = 1f,
     val tiltScale: Float = 1f,

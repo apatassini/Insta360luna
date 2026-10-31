@@ -43,11 +43,15 @@ class CameraSession(
 
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<Ucd2Frame>>()
 
+    /** Le richieste in volo che non vanno nel log, né in andata né in ritorno. */
+    private val silentIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
     init {
         // Il log tiene le risposte che qualcuno stava aspettando e butta gli echi vuoti dei
         // comandi sparati senza attesa: sa il trasporto quali frame arrivano, sa la sessione
         // quali erano attesi, e questa riga mette insieme le due cose.
         client.awaitsResponse = { id -> pending.containsKey(id) }
+        client.silentResponse = { id -> silentIds.contains(id) }
     }
 
     private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -248,22 +252,29 @@ class CameraSession(
     /**
      * Come [request] ma senza interpretare il corpo: restituisce la risposta anche quando è
      * un errore. È ciò che serve allo scanner, per cui l'errore *è* il dato.
+     *
+     * [silent] tiene fuori dal log questa sola richiesta e la sua risposta: serve alle letture
+     * ripetute, come l'angolo del gimbal interrogato dieci volte al secondo durante uno
+     * spostamento, che altrimenti farebbero uscire dalla finestra tutto il resto.
      */
     suspend fun requestRaw(
         code: Int,
         body: ByteArray = ByteArray(0),
         timeoutMs: Long = settings.value.requestTimeoutMs,
+        silent: Boolean = false,
     ): Result<Ucd2Frame> {
         if (!client.connected.value) return Result.failure(IllegalStateException("Non connesso"))
         val id = nextRequestId()
         val waiter = CompletableDeferred<Ucd2Frame>()
         pending[id] = waiter
+        if (silent) silentIds += id
         val sent = client.send(Ucd2.command(nextSequence(), code, id, body))
         if (sent.isFailure) {
             pending.remove(id)
+            silentIds -= id
             return Result.failure(sent.exceptionOrNull() ?: IllegalStateException("Invio fallito"))
         }
-        if (!quiet) {
+        if (!quiet && !silent) {
             log.tx(
                 "%s (%d) req=%d len=%dB".format(LunaProtocolCodes.describe(code), code, id, body.size),
                 detail = if (body.isEmpty()) "(nessun payload)" else
@@ -272,6 +283,7 @@ class CameraSession(
         }
         val response = withTimeoutOrNull(timeoutMs) { waiter.await() }
         pending.remove(id)
+        silentIds -= id
         return if (response == null) {
             Result.failure(TimeoutException(LunaProtocolCodes.describe(code), timeoutMs))
         } else {

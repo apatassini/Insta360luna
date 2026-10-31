@@ -120,6 +120,17 @@ class PanoramaStitchJob(
     private val gimbalScaleNow: () -> Pair<Float, Float> = { 1f to 1f },
 ) {
 
+    /**
+     * La taratura da scrivere nei tag di questi scatti.
+     *
+     * Con gli angoli letti dalla camera non c'è taratura di mezzo: i gradi sono veri, e quello
+     * che l'unione misurasse su queste foto non direbbe niente della navigazione a stima — anzi,
+     * scritto nel profilo la guasterebbe. Lo zero nel tag lo dice a chi unirà il lavoro, anche
+     * fra un mese: niente correzione da girare al gimbal.
+     */
+    private fun scaleForTags(angles: List<ShotAngle>): Pair<Float, Float> =
+        if (angles.isNotEmpty() && angles.all { it.measured }) 0f to 0f else gimbalScaleNow()
+
     suspend fun run(
         before: List<MediaItem>,
         after: List<MediaItem>,
@@ -154,8 +165,8 @@ class PanoramaStitchJob(
                         panDegrees = angle.panDegrees,
                         tiltDegrees = angle.tiltDegrees,
                         fovDegrees = horizontalFovDegrees,
-                        panScale = gimbalScaleNow().first,
-                        tiltScale = gimbalScaleNow().second,
+                        panScale = scaleForTags(angles).first,
+                        tiltScale = scaleForTags(angles).second,
                     ),
                 )
                 val attitude = InstaTrailer.readAttitude(file)
@@ -173,7 +184,7 @@ class PanoramaStitchJob(
                 shots,
                 horizontalFovDegrees,
                 fillNadir,
-                scaleAtShot = gimbalScaleNow(),
+                scaleAtShot = scaleForTags(angles).takeIf { it.first > 0f },
             ) { fraction, message ->
                 onProgress(DOWNLOAD_SHARE + (1f - DOWNLOAD_SHARE) * fraction, message)
             }
@@ -222,8 +233,8 @@ class PanoramaStitchJob(
                         panDegrees = angle.panDegrees,
                         tiltDegrees = angle.tiltDegrees,
                         fovDegrees = horizontalFovDegrees,
-                        panScale = gimbalScaleNow().first,
-                        tiltScale = gimbalScaleNow().second,
+                        panScale = scaleForTags(angles).first,
+                        tiltScale = scaleForTags(angles).second,
                     ),
                 )
                 locations?.stampFile(draft, item.takenAtMs)
@@ -622,7 +633,9 @@ class PanoramaStitchJob(
                         fillNadir = fillNadir,
                         shotAtMs = shotAtMs,
                         tuning = tuning,
-                        scaleAtShot = ordered.first().second!!.let { it.panScale to it.tiltScale },
+                        scaleAtShot = ordered.first().second!!
+                            .let { it.panScale to it.tiltScale }
+                            .takeIf { it.first > 0f && it.second > 0f },
                         onPreview = onPreview,
                         view = view,
                         onProgress = onProgress,

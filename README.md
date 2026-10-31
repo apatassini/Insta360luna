@@ -30,7 +30,7 @@ Resta però un buco, ed è esattamente quello che serve qui:
 | Stato camera, batteria, storage, avvio/stop registrazione, opzioni timelapse | **Numeri di comando e di campo noti** |
 | ISO, otturatore, EV, WB, Standard/i-Log/Dolby Vision, filtri Leica/cinema, risoluzioni/FPS | **Rimisurati sulla Luna Ultra reale** |
 | **Comando del gimbal (pan/tilt)** | **Verificato sulla Luna Ultra**: `0x00E2`, assi ZigZag e stop esplicito |
-| Lettura della posizione PTZ | Codice della notifica molto probabile (8302), contenuto non decodificato |
+| **Posizione assoluta e lettura degli angoli** | Azioni **5 `SET_ANGLE`** e **6 `GET_ANGLE`** del comando 226 (schema dell'app ufficiale, via OpenInstaCine), sui firmware che le conoscono. La notifica 8302 è `GimbalStatus`: solo bandierine |
 
 Il movimento è stato implementato sulla base delle catture e dell'adattatore Luna Ultra di
 [Insta360Linker](https://github.com/wuhaiqi0621/Insta360Linker), riproducendo il protocollo nella
@@ -668,25 +668,39 @@ gimbal si legge nei byte 12–13 di ogni frame `UCD2` inviato mentre muovi il jo
 
 ## Movimento del gimbal
 
-Il movimento è **a velocità**: l'app invia comandi ripetuti a ~10 Hz e integra la posizione
-stimata (dead reckoning). Non usa la posizione assoluta perché `PHONE_COMMAND_SET_PTZ_OPTION`
-condivide lo stesso problema del comando di controllo — nome noto, numero no.
+Due modi, e decide il firmware.
+
+**A gradi**, dove la camera conosce le azioni 5 e 6: a ogni connessione l'app chiede
+`GET_ANGLE`, e da lì gli scatti fotografici — panoramiche e sequenze di foto — vanno al
+bersaglio con `SET_ANGLE`, rileggendo l'angolo finché la camera dice di essere arrivata. Accanto
+a ogni foto si scrive l'angolo letto, non quello chiesto. Dettagli in
+[docs/GIMBAL-E-TARATURA.md](docs/GIMBAL-E-TARATURA.md), sezione 0.
+
+**A velocità**, sempre per i movimenti con una durata (video, timelapse) e per tutto sui
+firmware vecchi: l'app invia comandi ripetuti a ~10 Hz e integra la posizione stimata (dead
+reckoning). `PHONE_COMMAND_SET_PTZ_OPTION` (72), che sembrava la via per la posizione assoluta,
+è un'opzione di fabbrica: nessun campo d'angolo.
 
 Le velocità massime in °/s si tarano in Impostazioni → Movimento manuale (o in Diagnostica,
 insieme al resto della taratura fine): cronometra una rotazione completa e correggi. Da quelle dipende la corrispondenza fra la durata impostata e il movimento reale.
 
-### Le azioni del gimbal: 1, 2, 3
+### Le azioni del gimbal: 1, 2, 3, 5, 6
 
-Il campo 1 di `GIMBAL_CONTROL` porta un'azione. **Nessuna estrazione pubblica dei `.proto`
-contiene il gimbal** — la più completa (`RigacciOrg/insta360-wifi-api`) viene da una ONE RS, e
-quella camera il gimbal non ce l'ha: 78 `PHONE_COMMAND_*` e nemmeno uno che lo nomini. Questi
-tre numeri vengono quindi dalla camera vera, provati uno a uno:
+Il campo 1 di `GIMBAL_CONTROL` porta un'azione. L'estrazione dei `.proto` più usata
+(`RigacciOrg/insta360-wifi-api`) viene da una ONE RS, che il gimbal non ce l'ha: le prime tre le
+abbiamo quindi provate una a una sulla camera vera. La 5 e la 6 vengono dallo schema dell'app
+ufficiale 2.34.5 (`erik-sutton95/OpenInstaCine`), che l'app non manda mai:
 
 | Azione | Payload | Cosa fa |
 |---|---|---|
 | 1 | `08 01 12 …` | vettore continuo pan/tilt e stop |
 | 2 | `08 02` | ricentra **il lato in cui la camera si trova** |
 | 3 | `08 03` | commuta fronte ↔ selfie: **è un interruttore** |
+| 5 | `08 05 2a …` | va a pitch/yaw in gradi (`Angle { roll 1; pitch 2; yaw 3 }`, float) |
+| 6 | `08 06` | dice dove si trova: `{ grf 1; roll 2; pitch 3; yaw 4 }`, `grf = 0` arrivato |
+
+Con la 5 e la 6 le due trappole qui sotto riguardano solo i firmware vecchi: lo zero vero è un
+`SET_ANGLE` a 0/0, e il lato si legge (il selfie è a 180°).
 
 Le due trappole, misurate:
 
@@ -937,6 +951,14 @@ Il protocollo non l'ho ricostruito io. Questa app sta sulle spalle di:
 * **[Cedric-Hsu/insta360-go3s-mac-import](https://github.com/Cedric-Hsu/insta360-go3s-mac-import)**
   e **[NiklasVoigt/Insta360-Livestream](https://github.com/NiklasVoigt/Insta360-Livestream)**
   — conferme indipendenti del framing su altri modelli.
+* **[erik-sutton95/OpenInstaCine](https://github.com/erik-sutton95/OpenInstaCine)** (Apache-2.0)
+  — le azioni **5 `SET_ANGLE`** e **6 `GET_ANGLE`** di `GIMBAL_CONTROL`, estratte dallo schema
+  dell'app ufficiale 2.34.5 e provate sulla Luna Ultra col firmware 1.1.15
+  ([il documento](https://github.com/erik-sutton95/OpenInstaCine/blob/main/docs/research/luna-head-tracker-and-gimbal-angle.md)):
+  è da lì che il gimbal va a gradi e dice dove si trova.
+* **[iliakonnov/insta360-nas](https://github.com/iliakonnov/insta360-nas)** — lo schema Wire
+  completo dell'app 2.29: i numeri `SET/GET_PTZ_OPTION` (72/73, opzioni di fabbrica, non
+  posizione) e `GimbalStatus`, che è il contenuto della notifica 8302.
 
 Il codice qui è scritto da zero in Kotlin; da quei progetti vengono i **fatti sul protocollo**
 (numeri, offset, formato), non righe di codice.

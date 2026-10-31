@@ -4,6 +4,7 @@ import it.persoft.lunaultra.camera.CameraSession
 import it.persoft.lunaultra.camera.LunaCommands
 import it.persoft.lunaultra.data.AppSettings
 import it.persoft.lunaultra.data.GimbalCalibrationProfile
+import it.persoft.lunaultra.gimbal.GimbalAngleCalibrator
 import it.persoft.lunaultra.gimbal.GimbalController
 import it.persoft.lunaultra.gimbal.GimbalLimitMonitor
 import it.persoft.lunaultra.net.EventLog
@@ -28,7 +29,7 @@ import org.junit.Test
  * Il gimbal a gradi **sulla camera vera**, con le classi dell'app, dal PC collegato al suo Wi-Fi.
  *
  * Non gira nei test normali: serve `LUNA_LIVE=1` nell'ambiente, la camera accesa e nessun altro
- * collegato (la camera accetta un solo controllo alla volta). Lascia il gimbal a 0°/0°.
+ * collegato (la camera accetta un solo controllo alla volta). Misura anche la calibrazione a gradi, senza salvarla. Lascia il gimbal a 0°/0°.
  */
 class GimbalAbsoluteLiveTest {
 
@@ -92,6 +93,15 @@ class GimbalAbsoluteLiveTest {
             assertEquals(60f, after.pan, 0.5f)
             assertTrue(gimbal.returnToBootZero().isSuccess)
             assertEquals(0f, gimbal.position.value.pan, 0.5f)
+
+            // La calibrazione a gradi, quella che parte da sola alla connessione.
+            val t0 = System.nanoTime()
+            val profile = GimbalAngleCalibrator(gimbal, commands, log)
+                .measure(GimbalCalibrationProfile(), "Insta360 Luna Ultra", "live") { println("  ${it.percent}% ${it.phase} · ${it.message}") }
+            println("Calibrazione a gradi in %d s".format((System.nanoTime() - t0) / 1_000_000_000))
+            println("Pan %.2f … %.2f · tilt %.2f … %.2f".format(profile.panLimits.minimumDeg, profile.panLimits.maximumDeg, profile.tiltLimits.minimumDeg, profile.tiltLimits.maximumDeg))
+            profile.responsePoints.forEach { println("%3d%%  pan %.2f °/s · tilt %.2f °/s".format(it.intensityPercent, it.panDegreesPerSecond, it.tiltDegreesPerSecond)) }
+            assertTrue(profile.invalidReason ?: "", profile.isValid)
             report("log")
         } catch (e: Throwable) {
             report("log al fallimento")

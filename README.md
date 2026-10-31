@@ -673,7 +673,9 @@ Due modi, e decide il firmware.
 **A gradi**, dove la camera conosce le azioni 5 e 6: a ogni connessione l'app chiede
 `GET_ANGLE`, e da lì gli scatti fotografici — panoramiche e sequenze di foto — vanno al
 bersaglio con `SET_ANGLE`, rileggendo l'angolo finché la camera dice di essere arrivata. Accanto
-a ogni foto si scrive l'angolo letto, non quello chiesto. Dettagli in
+a ogni foto si scrive l'angolo letto, non quello chiesto. Su queste camere **la calibrazione
+la fa l'app da sola**, alla prima connessione con un firmware nuovo: un minuto, leggendo fine
+corsa e velocità dalla camera invece di dedurli dalle immagini. Dettagli in
 [docs/GIMBAL-E-TARATURA.md](docs/GIMBAL-E-TARATURA.md), sezione 0.
 
 **A velocità**, sempre per i movimenti con una durata (video, timelapse) e per tutto sui

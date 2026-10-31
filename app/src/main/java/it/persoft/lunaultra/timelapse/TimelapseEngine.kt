@@ -314,7 +314,10 @@ class TimelapseEngine(
             val legSeconds = durations[legIndex]
             val correctionBudget = visualCorrectionBudget(legSeconds, to, sequence.mode)
             val motionSeconds = (legSeconds - correctionBudget).coerceAtLeast(MIN_VISUAL_MOTION_SECONDS)
-            val atLegStart = gimbal.position.value
+            // Dove la camera dice dove si trova, ogni tratto parte dalla posizione letta: la stima
+            // può scivolare lungo un tratto, ma non si porta più dietro l'errore di quelli prima.
+            val atLegStart = (if (gimbal.absolute.value == true) gimbal.readAngle() else null)
+                ?: gimbal.position.value
             log.info(
                 "RUN $traceId · TRATTO ${legIndex + 1}/${sequence.legCount}: ${from.name} → ${to.name}",
                 buildString {

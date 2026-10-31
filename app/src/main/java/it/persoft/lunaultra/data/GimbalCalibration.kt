@@ -143,6 +143,14 @@ data class GimbalCalibrationProfile(
      * vale uguale a 1× come a 12×.
      */
     val frameCropFactor: Float = 1f,
+
+    /**
+     * Vero quando il profilo l'ha misurato [it.persoft.lunaultra.gimbal.GimbalAngleCalibrator]
+     * leggendo gli angoli dalla camera, invece della calibrazione classica a immagini e
+     * giroscopio. Serve a sapere quando rifarlo da soli: un profilo classico, o uno di un altro
+     * firmware, sulla camera che sa dire dove si trova si rimisura a gradi in un minuto.
+     */
+    val measuredByAngles: Boolean = false,
 ) {
     val isValid: Boolean
         get() = schemaVersion == CURRENT_SCHEMA && calibratedAtMs > 0L &&

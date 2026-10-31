@@ -174,14 +174,24 @@ class GimbalController(
      * muoversi senza arrivare, e si restituisce la posa vera, con un avviso. È quella che va
      * scritta accanto alla foto, non il bersaglio.
      */
-    suspend fun moveToAngle(targetPan: Float, targetTilt: Float): Result<PtzState> {
-        if (gimbalAsleep()) wake("la camera dice che il gimbal dorme")
-        val first = moveToAngleOnce(targetPan, targetTilt)
+    suspend fun moveToAngle(
+        targetPan: Float,
+        targetTilt: Float,
+        /** Il bersaglio sta apposta oltre la corsa (la misura dei fine corsa): fermarsi prima non è un avviso. */
+        expectStop: Boolean = false,
+    ): Result<PtzState> {
+        ensureAwake()
+        val first = moveToAngleOnce(targetPan, targetTilt, expectStop)
         if (first.exceptionOrNull() !is GimbalNotMovingException) return first
         // Addormentato senza che la notifica sia arrivata: la camera risponde e rilegge
         // l'ultimo angolo, ma la testa non si muove. Svegliato, il comando funziona.
         wake(first.exceptionOrNull()?.message ?: "il gimbal non si è mosso")
-        return moveToAngleOnce(targetPan, targetTilt)
+        return moveToAngleOnce(targetPan, targetTilt, expectStop)
+    }
+
+    /** Se l'ultima notifica 8302 dice che il gimbal dorme, lo sveglia. A vuoto se è sveglio. */
+    suspend fun ensureAwake() {
+        if (gimbalAsleep()) wake("la camera dice che il gimbal dorme")
     }
 
     /** Sveglia il gimbal e aspetta che finisca di rimettersi in posa: prima, i comandi vanno persi. */
@@ -193,7 +203,7 @@ class GimbalController(
 
     private class GimbalNotMovingException(message: String) : IllegalStateException(message)
 
-    private suspend fun moveToAngleOnce(targetPan: Float, targetTilt: Float): Result<PtzState> {
+    private suspend fun moveToAngleOnce(targetPan: Float, targetTilt: Float, expectStop: Boolean): Result<PtzState> {
         stop()
         val cfg = settings.value.gimbal
         val yaw = cameraYawFromPan(applySign(targetPan, cfg.invertPan))
@@ -208,7 +218,6 @@ class GimbalController(
         val startedAt = System.nanoTime()
         var last = start
         var stillSinceMs = 0L
-        var everMoved = false
         while (true) {
             delay(ANGLE_POLL_MS)
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
@@ -223,11 +232,14 @@ class GimbalController(
                 }
                 val moved = max(abs(now.pan - last.pan), abs(now.tilt - last.tilt))
                 last = now
-                if (moved > STILL_THRESHOLD_DEG) everMoved = true
                 if (moved > STILL_THRESHOLD_DEG || elapsedMs < STALL_GRACE_MS) {
                     stillSinceMs = elapsedMs
                 } else if (elapsedMs - stillSinceMs >= STALL_WINDOW_MS) {
-                    if (!everMoved && distance > ARRIVAL_TOLERANCE_DEG * 4) {
+                    // Fermo, e non arrivato. Se ha fatto strada verso il bersaglio si è fermato
+                    // su un fine corsa; se no non è partito affatto — addormentato, di solito,
+                    // con la camera che rilegge un angolo che trema di qualche decimo.
+                    val progress = distance - max(panError, tiltError)
+                    if (distance > MIN_PROGRESS_DEG && progress < max(MIN_PROGRESS_DEG, distance * MIN_PROGRESS_FRACTION)) {
                         return Result.failure(
                             GimbalNotMovingException(
                                 "La camera ha accettato l'angolo pan %.1f° · tilt %.1f° ma il gimbal non si è mosso"
@@ -235,7 +247,7 @@ class GimbalController(
                             ),
                         )
                     }
-                    log.warn(
+                    if (!expectStop) log.warn(
                         "Gimbal fermo prima del bersaglio",
                         ("Chiesto pan %.1f° · tilt %.1f°, fermo a pan %.1f° · tilt %.1f°: fuori dalla corsa " +
                             "di questa camera. Lo scatto si fa lì, e l'angolo scritto è quello vero.")
@@ -790,6 +802,14 @@ class GimbalController(
 
         /** Sotto questo spostamento fra due letture il gimbal è fermo. */
         private const val STILL_THRESHOLD_DEG = 0.05f
+
+        /**
+         * Quanta strada verso il bersaglio serve per dire che il gimbal si è mosso davvero.
+         * Misurato: da addormentato la camera rilegge l'angolo con 0,14° di tremolio, che col
+         * solo «si è spostato fra due letture» sembrava un movimento.
+         */
+        private const val MIN_PROGRESS_DEG = 1.5f
+        private const val MIN_PROGRESS_FRACTION = 0.1f
 
         /** La partenza arriva un decimo di secondo dopo il comando: prima, fermo non vuol dire niente. */
         private const val STALL_GRACE_MS = 400L

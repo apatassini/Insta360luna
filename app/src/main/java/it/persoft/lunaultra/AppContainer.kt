@@ -8,6 +8,7 @@ import it.persoft.lunaultra.data.AppSettings
 import it.persoft.lunaultra.data.GimbalCalibrationProfile
 import it.persoft.lunaultra.data.JsonFileStore
 import it.persoft.lunaultra.gimbal.GimbalController
+import it.persoft.lunaultra.gimbal.GimbalAngleCalibrator
 import it.persoft.lunaultra.gimbal.GimbalCalibrator
 import it.persoft.lunaultra.gimbal.GimbalGyroMeter
 import it.persoft.lunaultra.gimbal.GimbalLimitMonitor
@@ -98,6 +99,7 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
         calibrationStore,
         log,
         scope,
+        angleCalibrator = GimbalAngleCalibrator(gimbal, commands, log),
     )
     val engine = TimelapseEngine(commands, gimbal, preview, settingsStore.state, calibrationStore.state, log, scope)
 

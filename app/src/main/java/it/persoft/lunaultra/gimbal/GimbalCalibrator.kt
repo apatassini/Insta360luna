@@ -199,6 +199,8 @@ class GimbalCalibrator(
     private val store: JsonFileStore<GimbalCalibrationProfile>,
     private val log: EventLog,
     private val scope: CoroutineScope,
+    /** La calibrazione a gradi, dove la camera dice dove si trova il gimbal; null = solo la classica. */
+    private val angleCalibrator: GimbalAngleCalibrator? = null,
 ) {
     private val _state = MutableStateFlow(GimbalCalibrationState())
     val state: StateFlow<GimbalCalibrationState> = _state
@@ -247,7 +249,71 @@ class GimbalCalibrator(
         cameraModeBeforeCalibration = cameraMode
         if (job?.isActive == true) return
         job = scope.launch {
-            runCalibration(cameraModel, firmware)
+            // Dove la camera sa dire dove si trova il gimbal la calibrazione si legge invece di
+            // misurarla guardando: un minuto al posto di sette, e niente scena da tenere ferma.
+            if (angleCalibrator != null && gimbal.absoluteAvailable()) {
+                runAngleCalibration(angleCalibrator, cameraModel, firmware)
+            } else {
+                runCalibration(cameraModel, firmware)
+            }
+        }
+    }
+
+    private suspend fun runAngleCalibration(
+        calibrator: GimbalAngleCalibrator,
+        cameraModel: String,
+        firmware: String,
+    ) {
+        _state.value = GimbalCalibrationState(
+            running = true,
+            phaseLabel = "Calibrazione a gradi",
+            message = "La camera dice dove si trova il gimbal: leggo fine corsa e velocità, circa un minuto.",
+        )
+        log.info(
+            "CALIBRAZIONE A GRADI · AVVIO",
+            "Firmware $firmware: fine corsa e curva di velocità letti con GET_ANGLE. " +
+                "Il profilo precedente resta finché la misura nuova non è completa.",
+        )
+        try {
+            val profile = calibrator.measure(store.state.value, cameraModel, firmware) { progress ->
+                _state.value = _state.value.copy(
+                    overallPercent = progress.percent,
+                    phaseLabel = progress.phase,
+                    message = progress.message,
+                )
+            }
+            store.update { profile }
+            log.info(
+                "CALIBRAZIONE A GRADI · SALVATA",
+                buildString {
+                    appendLine(
+                        "Pan %.1f° … %.1f° · tilt %.1f° … %.1f°".format(
+                            profile.panLimits.minimumDeg,
+                            profile.panLimits.maximumDeg,
+                            profile.tiltLimits.minimumDeg,
+                            profile.tiltLimits.maximumDeg,
+                        ),
+                    )
+                    profile.responsePoints.forEach {
+                        appendLine("%3d%%  pan %.2f °/s · tilt %.2f °/s".format(it.intensityPercent, it.panDegreesPerSecond, it.tiltDegreesPerSecond))
+                    }
+                },
+            )
+            _state.value = _state.value.copy(
+                running = false,
+                overallPercent = 100,
+                phaseLabel = "Completata",
+                message = "Calibrazione a gradi salvata e attiva",
+                error = null,
+            )
+        } catch (cancelled: CancellationException) {
+            _state.value = _state.value.copy(running = false, message = "Calibrazione interrotta", error = null)
+            log.warn("CALIBRAZIONE A GRADI · INTERROTTA", "Il profilo precedente non è stato modificato.")
+        } catch (error: Exception) {
+            _state.value = _state.value.copy(running = false, message = "Calibrazione non salvata", error = error.message)
+            log.error("CALIBRAZIONE A GRADI · ERRORE", "${error.message}\nIl profilo precedente non è stato modificato.")
+        } finally {
+            withContext(NonCancellable) { runCatching { gimbal.stop() } }
         }
     }
 

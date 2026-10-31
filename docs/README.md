@@ -8,7 +8,7 @@ dice da dove viene** — «catalogo» vuol dire scritto nelle specifiche e mai v
 |---|---|
 | [CAMERA-E-OTTICA.md](CAMERA-E-OTTICA.md) | l'esemplare, il fotogramma, le lenti dichiarate contro quelle misurate, cosa la camera sa di sé e cosa no |
 | [CODA-DEI-FILE-INSTA360.md](CODA-DEI-FILE-INSTA360.md) | il formato dei blocchi dopo la fine del JPEG e la traccia inerziale a 1 kHz, byte per byte |
-| [GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md) | il gimbal a gradi (SET/GET_ANGLE), e dove non c'è: navigazione a stima, la scala ×1,235, la non linearità, le regole per riscrivere il profilo |
+| [GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md) | il gimbal a gradi (SET/GET_ANGLE) e la calibrazione automatica a gradi; dove non c'è: navigazione a stima, la scala ×1,235, la non linearità, le regole per riscrivere il profilo |
 | [FLUSSO-PANORAMICA.md](FLUSSO-PANORAMICA.md) | job → preparazione → punto di fuga → unione, e le foto già sul telefono |
 | [UNIONE-PANORAMICHE.md](UNIONE-PANORAMICHE.md) | la matematica: proiezioni, allineamento, fotometria, cucitura, fusione multibanda |
 | [PROVE-E-MISURE.md](PROVE-E-MISURE.md) | i tempi misurati build per build, gli autocontrolli GPU, la memoria, i prossimi bersagli |

@@ -758,7 +758,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun syncGimbalFromCamera() {
         container.gimbal.forgetAbsolute()
-        container.gimbal.readAngle(silent = false)
+        container.gimbal.readAngle(silent = false) ?: return
+        // Dove la camera dice dove si trova, la calibrazione non la deve fare nessuno: la fa
+        // l'app, a gradi, in un minuto. Una volta per firmware, e solo se quella che c'è non è
+        // già stata misurata così su questo firmware.
+        val info = container.commands.fetchCameraInfo().getOrNull() ?: return
+        val firmware = info.firmware.orEmpty()
+        val profile = gimbalCalibration.value
+        val upToDate = profile.isValid && profile.measuredByAngles && profile.firmware == firmware
+        if (upToDate || runState.value.running || gimbalCalibrationState.value.running) return
+        if (container.commands.fetchStatus().getOrNull()?.recording == true) {
+            container.log.info("Calibrazione a gradi rimandata", "La camera sta registrando: la faccio alla prossima connessione.")
+            return
+        }
+        container.calibrator.start(
+            cameraModel = info.model.orEmpty(),
+            firmware = firmware,
+            zoomScale = settings.value.photo.zoomScale,
+            cameraMode = _captureMode.value.cameraMode,
+        )
+        showMessage("Misuro il gimbal a gradi, un minuto: la calibrazione la faccio io")
     }
 
     /**

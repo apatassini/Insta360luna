@@ -88,6 +88,48 @@ Come lo usa l'app:
   esatta (non durante la calibrazione, che misura proprio la corsa a velocità).
 - Le letture ripetute durante uno spostamento non vanno nel log (`requestRaw(silent = true)`):
   dieci al secondo coprirebbero tutto il resto. Il primo GET di ogni connessione sì.
+- **Ogni tratto di video e timelapse parte dalla posizione letta**, non da quella stimata: la
+  stima può scivolare lungo un tratto, ma non si porta dietro l'errore dei tratti prima.
+
+### La calibrazione a gradi: la fa l'app, in un minuto
+
+Dove la camera dice dove si trova il gimbal, la calibrazione non la deve fare nessuno.
+`GimbalAngleCalibrator` misura le stesse due cose della calibrazione classica (sezioni 1-4),
+leggendole invece di dedurle dalle immagini:
+
+1. **i fine corsa**: SET_ANGLE apposta oltre la corsa — tilt -89° e +90°, pan -85° e 255°
+   (quest'ultimo partendo da 215°, così la camera non può scegliere di girare dalla parte del
+   fermo) — e si rilegge dove si ferma;
+2. **il verso della levetta** su ogni asse, con una corsa breve al 20%, invece di presumerlo;
+3. **la curva di velocità**: per le intensità 3, 5, 10, 20, 35, 50, 65, 80, 90 e 99% l'asse
+   parte da un punto con tutta la corsa davanti, la levetta va a 40 colpi al secondo e l'angolo
+   si rilegge ogni 50 ms. La velocità è la pendenza ai minimi quadrati (`steadyRate`), saltando i
+   primi 0,35 s di rampa.
+
+Ne esce un `GimbalCalibrationProfile` dello stesso formato (`buildAngleProfile`), con
+`measuredByAngles = true` e la scala a 1: video, timelapse, levetta e pianificatore lo usano
+senza sapere da dove viene. Il ritaglio del fotogramma resta quello misurato dall'unione.
+
+Misurata sulla camera (firmware v1.1.22, 31/10/2026, `GimbalAbsoluteLiveTest`): **88 s** in
+tutto. Fine corsa pan -58,8° … 233,7°, tilt -57,0° … 90,0°; levetta positiva = angolo crescente
+su entrambi gli assi. La curva, regolare e crescente fino al 99%:
+
+| intensità | 3% | 5% | 10% | 20% | 35% | 50% | 65% | 80% | 90% | 99% |
+|---|---|---|---|---|---|---|---|---|---|---|
+| pan °/s | 1,95 | 3,23 | 6,45 | 12,76 | 21,95 | 30,13 | 39,08 | 48,00 | 52,21 | 59,39 |
+| tilt °/s | 1,65 | 2,74 | 5,47 | 10,84 | 18,37 | 25,97 | 32,85 | 40,31 | 45,45 | 50,76 |
+
+**Il gimbal addormentato non sempre lo dice.** Messo a dormire apposta (118 con stato 1), la
+camera non ha mandato la 8302, ha accettato il SET con `grf = 1` e ha riletto un angolo che
+tremava di 0,14°. Per questo «non si è mosso» non vuol dire «nessuna variazione fra due
+letture» ma **meno di 1,5° (o del 10%) di strada verso il bersaglio**: lì l'app lo sveglia e
+riprova, e il secondo tentativo è arrivato esatto.
+
+**Quando parte.** Da sola alla connessione (`MainViewModel.syncGimbalFromCamera`) se il profilo
+non c'è, non è stato misurato a gradi o è di un altro firmware — quindi una volta sola per
+firmware — e non se la camera sta registrando o gira una sequenza. Il pulsante di calibrazione,
+su queste camere, fa questa invece di quella classica (`GimbalCalibrator.start`). La classica
+da sette minuti resta per i firmware che gli angoli non li conoscono.
 
 ---
 

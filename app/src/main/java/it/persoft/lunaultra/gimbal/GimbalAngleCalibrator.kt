@@ -294,6 +294,7 @@ internal fun buildAngleProfile(
         panAngularScale = 1f,
         tiltAngularScale = 1f,
         frameCropFactor = previous.frameCropFactor,
+        teleFrameCropFactor = previous.teleFrameCropFactor,
         measuredByAngles = true,
     )
 }

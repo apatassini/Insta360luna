@@ -288,6 +288,22 @@ class PanoramaStitcher(
          */
         wideSearch: Boolean = false,
         /**
+         * Gli angoli li ha letti la camera (GET_ANGLE), a gimbal fermo: sono veri.
+         *
+         * Cambia tre cose. Il gimbal non si verifica e non si corregge — non c'è taratura di
+         * mezzo. Il campo visivo si misura anche sulle coppie affiancate, perché il pan fra due
+         * scatti è noto quanto il tilt: con la sola gravità si potevano usare solo quelle in
+         * colonna. E la ricerca si stringe, perché quello che resta da trovare è ottica e
+         * parallasse, non gradi di gimbal.
+         */
+        anglesMeasured: Boolean = false,
+        /**
+         * Il ritaglio del fotogramma già misurato per questo obiettivo, in tangente; null se non
+         * c'è ancora. Quando c'è il campo visivo è fisso — specifica × ritaglio — e non si
+         * rimisura: l'obiettivo è quello, e il suo campo non cambia da una panoramica all'altra.
+         */
+        knownCropFactor: Float? = null,
+        /**
          * La fase intermedia: scegliere da dove guardare la panoramica, guardandola.
          *
          * Arriva a fotogrammi allineati e tela non ancora dimensionata — l'unico momento in cui
@@ -382,10 +398,27 @@ class PanoramaStitcher(
             //
             // Finché non si misura, resta il numero dichiarato: meglio un dato di catalogo che
             // una misura inventata.
-            val measuredFov = if (haveAttitude) measureLensFov(frames, placements, declaredLens) else null
-            val lens = if (measuredFov != null) {
-                lensNotes += ("Campo visivo misurato contro la gravità: %.2f° invece dei %.2f° " +
+            val fixedCrop = knownCropFactor?.takeIf { it in 0.5f..1f }
+            val fixedFov = fixedCrop?.let {
+                2f * atan(it * tan(horizontalFovDegrees.toRadians() / 2f)).toDegrees()
+            }
+            val measuredFov = if (fixedFov == null && (haveAttitude || anglesMeasured)) {
+                measureLensFov(frames, placements, declaredLens, panKnown = anglesMeasured)
+            } else {
+                null
+            }
+            val lens = if (fixedFov != null) {
+                lensNotes += ("Campo visivo fisso: %.2f° — i %.2f° della specifica col ritaglio misurato " +
+                    "una volta per questo obiettivo (%.1f%% del fotogramma)").format(
+                    fixedFov,
+                    horizontalFovDegrees,
+                    (fixedCrop ?: 1f) * 100f,
+                )
+                PinholeLens(first.width, first.height, fixedFov)
+            } else if (measuredFov != null) {
+                lensNotes += ("Campo visivo misurato contro %s: %.2f° invece dei %.2f° " +
                     "dichiarati (la camera ritaglia il %.0f%% del fotogramma)").format(
+                    if (anglesMeasured) "gli angoli letti dalla camera" else "la gravità",
                     measuredFov,
                     horizontalFovDegrees,
                     100f * (1f - tan(measuredFov.toRadians() / 2f) / tan(horizontalFovDegrees.toRadians() / 2f)),
@@ -418,7 +451,9 @@ class PanoramaStitcher(
             var measuredPanScale: Float? = null
             var measuredTiltScale: Float? = null
             var measuredScale: GimbalScale? = null
-            if (!wideSearch && tuning.calibrateGimbal && shots.size >= 3) {
+            if (anglesMeasured) {
+                scaleNotes += "Gimbal: angoli letti dalla camera a gimbal fermo, niente da verificare né da correggere"
+            } else if (!wideSearch && tuning.calibrateGimbal && shots.size >= 3) {
                 onProgress(0.06f, "Verifico gli angoli del gimbal")
                 val scale = measureGimbalScale(frames, placements, lens, tiltIsKnown = haveAttitude)
                 measuredScale = scale
@@ -673,6 +708,7 @@ class PanoramaStitcher(
                 canvas = provisional,
                 wideSearch = wideSearch,
                 attitudeKnown = haveAttitude,
+                panKnown = anglesMeasured,
             )
             val refineSeconds = (System.currentTimeMillis() - refineStartedAt) / 1000f
             val refineCores = coresUsed(refineCpuAt, refineStartedAt)
@@ -1861,6 +1897,8 @@ class PanoramaStitcher(
         wideSearch: Boolean,
         /** L'inclinazione viene dalla gravità: la ricerca si apre sul pan e si chiude sul tilt. */
         attitudeKnown: Boolean,
+        /** Il pan l'ha letto la camera: anche in orizzontale c'è poco da cercare. */
+        panKnown: Boolean = false,
     ): Refinement {
         val placements = initial.toMutableList()
         val notes = mutableListOf<String>()
@@ -1874,6 +1912,8 @@ class PanoramaStitcher(
         val photometric = mutableListOf<FloatArray>()
         val warps = arrayOfNulls<LocalWarp>(frames.size)
         val focalEstimates = mutableListOf<Float>()
+        // La distorsione dell'obiettivo, accumulata su tutti i punti: vedi [DistortionTally].
+        val distortion = DistortionTally()
         val keptCounts = mutableListOf<Int>()
         val thresholds = mutableListOf<Float>()
         var overruledCount = 0
@@ -1956,6 +1996,7 @@ class PanoramaStitcher(
                         lens = lens,
                         wideSearch = wideSearch,
                         attitudeKnown = attitudeKnown,
+                        panKnown = panKnown,
                     )
                     searchMillis += System.currentTimeMillis() - searchStartedAt
                     searchCpuMillis += coreMillis() - searchCpuAt
@@ -2154,6 +2195,27 @@ class PanoramaStitcher(
             )
             if (focalScale != 1f) focalEstimates += focalScale
 
+            // Quello che resta dopo spostamento, rollio e focale, e cresce verso i bordi: la
+            // distorsione. Si misura qui, a piazzamento finale, prima che la deformazione locale
+            // se lo porti via come se fosse parallasse.
+            if (panKnown) {
+                for (point in kept) {
+                    val anchor = point[13].toInt()
+                    val predicted = projectToFrame(point[8], point[9], placements[index], lens)
+                    val seenFixed = projectToFrame(point[8], point[9], placements[anchor], lens)
+                    if (!predicted.inside || !seenFixed.inside) continue
+                    distortion.add(
+                        residualX = point[10] - predicted.x,
+                        residualY = point[11] - predicted.y,
+                        movingX = point[10] - lens.imageWidth / 2f,
+                        movingY = point[11] - lens.imageHeight / 2f,
+                        fixedX = seenFixed.x - lens.imageWidth / 2f,
+                        fixedY = seenFixed.y - lens.imageHeight / 2f,
+                        focalPixels = lens.focalPixels,
+                    )
+                }
+            }
+
             // Il campo di deformazione locale: con il piazzamento finale in mano si torna sui
             // punti di controllo e si guarda dove la geometria li prevede *adesso*. Quello che
             // resta fuori posto non è più errore di puntamento — è parallasse, ed è l'unica
@@ -2252,7 +2314,26 @@ class PanoramaStitcher(
                     .format(lens.horizontalFovDegrees, trueFov)
             }
         }
+        val distortionK1 = distortion.k1()
+        val distortionEdge = distortionK1?.let { distortion.cornerShiftPixels(it, lens) }
+        if (distortionK1 != null && distortionEdge != null) {
+            notes += ("Distorsione dell'obiettivo, misurata sugli angoli letti dalla camera: k1 = %+.4f " +
+                "su %d punti, cioè %+.1f px all'angolo del fotogramma di lavoro (%s). Non corretta: " +
+                "per ora si misura e basta.").format(
+                distortionK1,
+                distortion.points,
+                distortionEdge,
+                if (distortionK1 < 0f) "a barilotto" else "a cuscinetto",
+            )
+        }
         val verdict = buildList {
+            if (distortionK1 != null && distortionEdge != null) {
+                add("Distorsione: %+.1f px all'angolo (k1 %+.4f, %s)".format(
+                    distortionEdge,
+                    distortionK1,
+                    if (distortionK1 < 0f) "barilotto" else "cuscinetto",
+                ))
+            }
             if (keptCounts.isNotEmpty()) {
                 val worstThreshold = thresholds.minOrNull() ?: 0f
                 add(
@@ -2317,6 +2398,61 @@ class PanoramaStitcher(
     }
 
     private class ControlPointTally(val candidates: Int, val kept: List<FloatArray>)
+
+    /**
+     * La distorsione radiale dell'obiettivo, k1, dai residui dei punti di controllo.
+     *
+     * Il modello è quello classico: un pixel distorto sta a `ideale · (1 + k1·ρ²)`, con ρ la
+     * distanza dal centro in unità di focale. Un dettaglio visto da due foto porta l'errore di
+     * entrambe: quello della mobile, dove lo si è trovato, e quello della ferma, da cui è nata la
+     * direzione nel mondo. Nella sovrapposizione i due fotogrammi hanno gli assi quasi paralleli,
+     * quindi il residuo è
+     *
+     * ```
+     * residuo ≈ k1 · (ρm²·xm − ρf²·xf)
+     * ```
+     *
+     * e k1 esce ai minimi quadrati su tutti i punti di tutte le giunzioni. Ha senso solo con gli
+     * angoli veri: con un gimbal a stima l'errore di puntamento si mescola alla distorsione e
+     * la misura non vuol dire niente.
+     */
+    internal class DistortionTally {
+        private var numerator = 0.0
+        private var denominator = 0.0
+        var points = 0
+            private set
+
+        fun add(
+            residualX: Float,
+            residualY: Float,
+            movingX: Float,
+            movingY: Float,
+            fixedX: Float,
+            fixedY: Float,
+            focalPixels: Float,
+        ) {
+            val f2 = (focalPixels * focalPixels).toDouble()
+            val rm = (movingX * movingX + movingY * movingY) / f2
+            val rf = (fixedX * fixedX + fixedY * fixedY) / f2
+            val gx = rm * movingX - rf * fixedX
+            val gy = rm * movingY - rf * fixedY
+            numerator += residualX * gx + residualY * gy
+            denominator += gx * gx + gy * gy
+            points++
+        }
+
+        fun k1(): Float? =
+            if (points < DISTORTION_MIN_POINTS || denominator <= 0.0) null else (numerator / denominator).toFloat()
+
+        /** Di quanti pixel k1 sposta l'angolo del fotogramma: il numero che dice se conta. */
+        fun cornerShiftPixels(k1: Float, lens: PinholeLens): Float {
+            val half = kotlin.math.sqrt(
+                (lens.imageWidth / 2f) * (lens.imageWidth / 2f) + (lens.imageHeight / 2f) * (lens.imageHeight / 2f),
+            )
+            val rho2 = half * half / (lens.focalPixels * lens.focalPixels)
+            return k1 * rho2 * half
+        }
+    }
 
     /** I punti scelti e la soglia a cui si è dovuto scendere per averne abbastanza. */
     private class ChosenPoints(val points: List<FloatArray>, val threshold: Float, val requested: Float) {
@@ -3265,8 +3401,14 @@ class PanoramaStitcher(
         frames: List<Frame>,
         placements: List<FramePlacement>,
         lens: PinholeLens,
+        /**
+         * Anche il pan è vero (letto dalla camera): valgono pure le coppie affiancate della
+         * stessa fila, che con la sola gravità non si potevano usare.
+         */
+        panKnown: Boolean = false,
     ): Float? = coroutineScope {
-        val pairs = mutableListOf<Pair<Int, Int>>()
+        // Coppia, e se è affiancata (il passo noto è il pan) o in colonna (è il tilt).
+        val pairs = mutableListOf<Triple<Int, Int, Boolean>>()
         for (i in placements.indices) {
             for (j in i + 1 until placements.size) {
                 val dPan = abs(wrapDegrees(placements[j].panDegrees - placements[i].panDegrees))
@@ -3274,13 +3416,21 @@ class PanoramaStitcher(
                 if (dPan <= SCALE_ALIGNED_DEGREES && dTilt >= FOV_MIN_STEP_DEGREES &&
                     dTilt <= lens.verticalFovDegrees
                 ) {
-                    pairs += i to j
+                    pairs += Triple(i, j, false)
+                }
+                // In orizzontale solo vicino all'orizzonte: in alto un grado di pan è meno di
+                // un grado sulla foto, e la misura vorrebbe la sua trigonometria.
+                if (panKnown && dTilt <= SCALE_ALIGNED_DEGREES && dPan >= FOV_MIN_STEP_DEGREES &&
+                    dPan <= lens.horizontalFovDegrees &&
+                    abs(placements[i].tiltDegrees) <= FOV_HORIZONTAL_MAX_LATITUDE
+                ) {
+                    pairs += Triple(i, j, true)
                 }
             }
         }
         if (pairs.isEmpty()) return@coroutineScope null
 
-        val focals = pairs.map { (i, j) ->
+        val focals = pairs.map { (i, j, sideBySide) ->
             async(Dispatchers.Default) {
                 val offset = registerByFeatures(
                     moving = frames[j],
@@ -3294,9 +3444,13 @@ class PanoramaStitcher(
                     minInliers = SCALE_MIN_INLIERS,
                     minRatio = SCALE_MIN_RATIO,
                 ) ?: return@async null
-                val truth = placements[j].tiltDegrees - placements[i].tiltDegrees
+                val truth = if (sideBySide) {
+                    wrapDegrees(placements[j].panDegrees - placements[i].panDegrees)
+                } else {
+                    placements[j].tiltDegrees - placements[i].tiltDegrees
+                }
                 if (abs(truth) < FOV_MIN_STEP_DEGREES) return@async null
-                val seen = truth + offset.tiltDegrees
+                val seen = truth + if (sideBySide) offset.panDegrees else offset.tiltDegrees
                 val factor = seen / truth
                 if (factor < FOV_MIN_FACTOR || factor > FOV_MAX_FACTOR) return@async null
                 lens.focalPixels * factor
@@ -3365,6 +3519,8 @@ class PanoramaStitcher(
         wideSearch: Boolean,
         /** L'inclinazione è quella vera, letta dalla gravità: in verticale non c'è da cercare. */
         attitudeKnown: Boolean,
+        /** Il pan l'ha letto la camera: in orizzontale resta solo l'ottica da trovare. */
+        panKnown: Boolean = false,
     ): Offset? = coroutineScope {
         // Con la ricerca larga il vero combaciamento può stare ovunque: si tengono tutti i
         // punti del fermo, e sarà ogni candidato a dire quali cadono nel mobile. Con gli
@@ -3420,14 +3576,20 @@ class PanoramaStitcher(
         // cinque gradi, e la ricerca andrebbe a sbattere contro il muro della finestra invece
         // di trovare la risposta.
         val tiltFromGravity = !wideSearch && attitudeKnown
+        // Con il pan letto dalla camera la finestra orizzontale non deve più contenere l'errore
+        // di una taratura: resta l'ottica — un campo visivo sbagliato di qualche percento — e la
+        // parallasse. Tre gradi bastano e tengono fuori gli agganci falsi.
+        val panFromCamera = !wideSearch && panKnown
         val coarsePan = when {
             wideSearch -> min(60f, lens.horizontalFovDegrees * 0.75f)
+            panFromCamera -> SEARCH_WHEN_MEASURED_DEGREES
             tiltFromGravity -> PAN_SEARCH_DEGREES
             else -> MAX_SEARCH_DEGREES
         }
         val coarseTilt = when {
             wideSearch -> 20f
             tiltFromGravity -> TILT_SEARCH_WHEN_KNOWN
+            panFromCamera -> SEARCH_WHEN_MEASURED_DEGREES
             else -> MAX_SEARCH_DEGREES
         }
         val maxPan = if (wideSearch) coarsePan + 2f else coarsePan + 1f
@@ -6463,6 +6625,15 @@ class PanoramaStitcher(
          * lontane, e se ne vogliono almeno due che dicano la stessa cosa.
          */
         const val FOV_MIN_STEP_DEGREES = 15f
+
+        /** Le coppie affiancate valgono per il campo visivo solo entro questa latitudine. */
+        const val FOV_HORIZONTAL_MAX_LATITUDE = 30f
+
+        /** La finestra grossolana quando il pan l'ha letto la camera: resta l'ottica, non il gimbal. */
+        const val SEARCH_WHEN_MEASURED_DEGREES = 3f
+
+        /** Quanti punti servono per dire qualcosa della distorsione dell'obiettivo. */
+        const val DISTORTION_MIN_POINTS = 60
         const val FOV_MIN_PAIRS = 2
         const val FOV_MIN_FACTOR = 0.75f
         const val FOV_MAX_FACTOR = 1.35f

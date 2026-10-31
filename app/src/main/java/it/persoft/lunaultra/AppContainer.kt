@@ -141,11 +141,12 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                 )
             }
         },
-        onFrameCrop = { crop ->
+        onFrameCrop = { crop, tele ->
             // Si sostituisce invece di comporsi: la misura e' sempre riferita al campo visivo
-            // di catalogo, quindi ogni unione ne produce lo stesso valore assoluto.
-            if (kotlin.math.abs(calibrationStore.state.value.frameCropFactor - crop) > 0.005f) {
-                calibrationStore.update { it.withFrameCrop(crop) }
+            // di catalogo, quindi ogni unione ne produce lo stesso valore assoluto. E arriva
+            // solo la prima volta per obiettivo: dopo, l'unione parte dal valore salvato.
+            if (calibrationStore.state.value.measuredCrop(tele) == null) {
+                calibrationStore.update { it.withFrameCrop(crop, tele) }
                 log.info(
                     "RITAGLIO DEL FOTOGRAMMA AGGIORNATO",
                     "La camera consegna il %.1f%% del fotogramma dichiarato: e' il numero su cui "
@@ -154,6 +155,7 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                 )
             }
         },
+        knownFrameCrop = { tele -> calibrationStore.state.value.measuredCrop(tele) },
         gimbalScaleNow = {
             val profile = calibrationStore.state.value
             profile.panAngularScale to profile.tiltAngularScale

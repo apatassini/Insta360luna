@@ -145,6 +145,15 @@ data class GimbalCalibrationProfile(
     val frameCropFactor: Float = 1f,
 
     /**
+     * Lo stesso ritaglio, per il teleobiettivo (3× e oltre). [frameCropFactor] resta quello
+     * della lente principale (1× e 2×): sono due obiettivi diversi, e ognuno ha il suo.
+     *
+     * Uno vuol dire «non ancora misurato». Il campo visivo di un obiettivo non cambia, quindi si
+     * misura **una volta**, alla prima panoramica fatta con quello, e da lì resta fisso.
+     */
+    val teleFrameCropFactor: Float = 1f,
+
+    /**
      * Vero quando il profilo l'ha misurato [it.persoft.lunaultra.gimbal.GimbalAngleCalibrator]
      * leggendo gli angoli dalla camera, invece della calibrazione classica a immagini e
      * giroscopio. Serve a sapere quando rifarlo da soli: un profilo classico, o uno di un altro
@@ -357,8 +366,20 @@ data class GimbalCalibrationProfile(
      * al campo visivo di catalogo, quindi ogni unione produce lo stesso numero assoluto e
      * moltiplicarli fra loro lo farebbe scivolare via a ogni panoramica.
      */
-    fun withFrameCrop(factor: Float): GimbalCalibrationProfile =
-        copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+    fun withFrameCrop(factor: Float, tele: Boolean = false): GimbalCalibrationProfile =
+        if (tele) {
+            copy(teleFrameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+        } else {
+            copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+        }
+
+    /** Il ritaglio dell'obiettivo che si usa a questo zoom. */
+    fun cropFor(zoomScale: Int): Float =
+        if (it.persoft.lunaultra.timelapse.LunaOptics.isTele(zoomScale)) teleFrameCropFactor else frameCropFactor
+
+    /** Il ritaglio misurato di questo obiettivo, o null se nessuna panoramica l'ha ancora misurato. */
+    fun measuredCrop(tele: Boolean): Float? =
+        (if (tele) teleFrameCropFactor else frameCropFactor).takeIf { it < 1f }
 
     /** Inversa della curva: trasforma la velocità richiesta nell'intensità da inviare. */
     fun commandForMotionFraction(desiredFraction: Float, panAxis: Boolean): Float {

@@ -1258,7 +1258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // sprecherebbe metà della corsa da un lato.
         // Il campo visivo vero, non quello di catalogo: se una panoramica l'ha gia' misurato,
         // il ritaglio sta nel profilo e da qui in avanti la griglia si distanzia su quello.
-        val fov = LunaOptics.fieldOfView(zoom, seq.panoramaAspect, profile.frameCropFactor)
+        val fov = LunaOptics.fieldOfView(zoom, seq.panoramaAspect, profile.cropFor(zoom))
         val spherical = sphericalCoverage(
             panMinimumDeg = profile.panLimits.minimumDeg,
             panMaximumDeg = profile.panLimits.maximumDeg,
@@ -1290,7 +1290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 aspect = seq.panoramaAspect,
                 panLimits = profile.panLimits,
                 tiltLimits = profile.tiltLimits,
-                frameCropFactor = profile.frameCropFactor,
+                frameCropFactor = profile.cropFor(zoom),
                 // Lo scatto sferico si spinge fino ai poli: la fila piu' bassa sul fine corsa,
                 // quella di cima sulla verticale esatta. Non e' un di piu': senza, il terreno
                 // sotto i piedi non veniva fotografato ma inventato.

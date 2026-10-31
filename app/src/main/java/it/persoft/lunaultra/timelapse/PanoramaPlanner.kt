@@ -30,6 +30,18 @@ data class LensFieldOfView(
 object LunaOptics {
     val zoomStops = listOf(1, 2, 3, 6, 12)
 
+    /** 3× e oltre sono il teleobiettivo; 1× e 2× la lente principale. */
+    fun isTele(zoomScale: Int): Boolean = zoomScale >= 3
+
+    /**
+     * Lo zoom da cui nasce un campo visivo di catalogo: il job e i tag delle foto conservano il
+     * campo, non lo zoom. Si prende quello che, in uno dei formati, ci va più vicino.
+     */
+    fun zoomForCatalogFov(horizontalDegrees: Float): Int =
+        zoomStops.minByOrNull { zoom ->
+            PhotoFrameAspect.entries.minOf { abs(fieldOfView(zoom, it).horizontalDegrees - horizontalDegrees) }
+        } ?: 1
+
     /**
      * @param cropFactor quanta parte del fotogramma dichiarato la camera consegna davvero,
      *   misurata dall'unione e conservata nel profilo del gimbal. Uno significa tutta, ed è il

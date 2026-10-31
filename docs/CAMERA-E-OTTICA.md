@@ -19,6 +19,7 @@ tirato fuori da foto vere di questo esemplare, e dice come.
 | Firmware verificato | **v1.0.288**; il gimbal a gradi su **v1.1.22** (31/10/2026) |
 | Indirizzo di controllo | `192.168.42.1:6666` (Wi-Fi della camera) |
 | Codice del comando gimbal | **226** (`0x00E2`) |
+| Campo visivo | specifica × ritaglio misurato, **uno per obiettivo** (principale 1×/2×, tele 3× e oltre), misurato una volta e poi fisso |
 | Notifica PTZ | **8302** = `GimbalStatus`: nove bandierine (fine corsa, stallo, sonno, temperatura…), **nessun angolo** |
 | Posizione del gimbal | azioni **5 `SET_ANGLE`** / **6 `GET_ANGLE`** del comando 226, sui firmware che le conoscono |
 | Telefono di prova | Adreno (TM) 750, texture fino a **16384 px**, heap Java **512 MB** (`largeHeap`), memoria di sistema libera tipica ~2,6 GB |

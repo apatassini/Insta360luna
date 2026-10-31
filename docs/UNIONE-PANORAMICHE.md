@@ -23,7 +23,8 @@ immagini resta solo il **residuo** da correggere. Sui firmware che conoscono `GE
 gradi sono **letti dalla camera** a gimbal fermo, e il residuo è solo quello dell'ottica; sui
 vecchi sono quelli chiesti dal piano e raggiunti a stima, e il residuo comprende l'errore della
 taratura — che l'unione misura e gira al profilo del gimbal. Nel primo caso no: nel passaporto
-la scala vale 0, e il profilo non si tocca ([GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md), sezione 0).
+la scala vale 0, il profilo non si tocca ([GIMBAL-E-TARATURA.md](GIMBAL-E-TARATURA.md), sezione 0),
+e l'unione salta la verifica del gimbal (`stitch(anglesMeasured = true)`).
 
 Questo vale per le panoramiche pianificate. Per le foto scelte a mano gli angoli non ci sono:
 si assume una fila a passi uguali e si cerca largo. È una situazione più difficile, ed è il
@@ -90,6 +91,18 @@ Un raggio con `z ≤ 0` è dietro la camera e non ha nessun pixel: va scartato, 
 > è un righello esterno — il campo vero è **77,7°**: la camera ritaglia il 7% del fotogramma, e
 > il gimbal si muove ×1,235 di quanto gli si chiede. Vedi
 > [CAMERA-E-OTTICA.md §3](CAMERA-E-OTTICA.md#3-lottica-quello-che-dice-il-catalogo-e-quello-che-fa-la-lente).
+
+**Il campo visivo si misura una volta per obiettivo, poi è fisso.** Il campo di un obiettivo non
+cambia da una panoramica all'altra, e la Luna ne ha due: la lente principale (1× e 2×) e il
+teleobiettivo (3× e oltre). Il ritaglio — la frazione di fotogramma che il file consegna, in
+tangente — sta nel profilo, uno per obiettivo (`frameCropFactor`, `teleFrameCropFactor`; 1 =
+non ancora misurato). Alla prima panoramica con un obiettivo l'unione lo misura e lo salva; da
+lì in avanti parte da `specifica × ritaglio` e non rimisura più (`knownCropFactor`). Lo zoom
+dell'obiettivo si ricava dal campo di catalogo del job (`LunaOptics.zoomForCatalogFov`).
+
+La misura, quella volta, si fa sulle coppie di cui l'angolo vero è noto: in colonna quando
+l'inclinazione viene dalla gravità, e **anche affiancate** quando il pan l'ha letto la camera
+(`measureLensFov(panKnown)`), purché entro ±30° dall'orizzonte.
 
 ### 2.2 Dove sta un fotogramma
 
@@ -249,6 +262,10 @@ Programma di ricerca (livello, raggio pan, raggio tilt, passo):
 | 1 (½) | 0,4° | 0,4° | 0,12° |
 | 0 (piena) | 0,12° | 0,12° | 0,05° |
 
+Con gli angoli letti dalla camera il raggio grossolano scende a **3°** su entrambi gli assi
+(1,5° in verticale quando c'è anche la gravità): quello che resta da trovare è ottica e
+parallasse, non l'errore di una taratura.
+
 Dalla nebbia al dettaglio: al livello sfocato i motivi ripetuti — le foglie di una palma a
 ventaglio — sono una massa unica e non ingannano; al livello fine resta solo la rifinitura. È
 l'ordine con cui lavorano i programmi seri, ed è il contrario di una ricerca locale a piena
@@ -305,6 +322,15 @@ per piccoli angoli del Levenberg–Marquardt di Hugin e Autopano.
 
 Limiti: rollio oltre **4°** vuol dire punti cattivi e si torna alla sola traslazione; la
 focale invece **si limita, non si annulla** — di serie ±20%, tetto ±35%.
+
+**La distorsione, misurata e non ancora corretta.** Con gli angoli letti dalla camera quello
+che resta dopo spostamento, rollio e focale, e cresce verso i bordi, è la distorsione radiale
+dell'obiettivo. Il modello è `distorto = ideale · (1 + k1·ρ²)`; un dettaglio visto da due foto
+porta l'errore di entrambe, e nella sovrapposizione il residuo vale `k1 · (ρm²·xm − ρf²·xf)`.
+`DistortionTally` stima k1 ai minimi quadrati su tutti i punti (almeno 60) e il verdetto dice di
+quanti pixel sposta l'angolo del fotogramma. Per ora è una misura: la correzione arriverà se il
+numero dice che conta. Senza angoli veri non si calcola, perché l'errore di puntamento si
+mescolerebbe alla distorsione.
 
 > **Bug corretto.** Bastava che la focale vera fosse più del 4% diversa dalla specifica perché
 > l'*intera* correzione — traslazione e rollio compresi — venisse scartata in silenzio. Una

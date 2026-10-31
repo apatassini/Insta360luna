@@ -16,6 +16,7 @@ import it.persoft.lunaultra.media.GALLERY_ROOT
 import it.persoft.lunaultra.media.MediaItem
 import it.persoft.lunaultra.media.MediaRepository
 import it.persoft.lunaultra.net.EventLog
+import it.persoft.lunaultra.timelapse.LunaOptics
 import it.persoft.lunaultra.timelapse.ShotAngle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -115,7 +116,12 @@ class PanoramaStitchJob(
      * scatti su un fotogramma piu' largo di quello vero, e la sovrapposizione chiesta non e'
      * quella che si ottiene.
      */
-    private val onFrameCrop: (Float) -> Unit = { },
+    private val onFrameCrop: (crop: Float, tele: Boolean) -> Unit = { _, _ -> },
+    /**
+     * Il ritaglio già misurato per questo obiettivo, o null. Quando c'è, l'unione parte da lì e
+     * non rimisura: il campo visivo di un obiettivo non cambia da una panoramica all'altra.
+     */
+    private val knownFrameCrop: (tele: Boolean) -> Float? = { null },
     /** La taratura del gimbal in vigore adesso: si scrive nei tag e serve a non correggere due volte. */
     private val gimbalScaleNow: () -> Pair<Float, Float> = { 1f to 1f },
 ) {
@@ -185,6 +191,7 @@ class PanoramaStitchJob(
                 horizontalFovDegrees,
                 fillNadir,
                 scaleAtShot = scaleForTags(angles).takeIf { it.first > 0f },
+                anglesMeasured = angles.all { it.measured },
             ) { fraction, message ->
                 onProgress(DOWNLOAD_SHARE + (1f - DOWNLOAD_SHARE) * fraction, message)
             }
@@ -636,6 +643,8 @@ class PanoramaStitchJob(
                         scaleAtShot = ordered.first().second!!
                             .let { it.panScale to it.tiltScale }
                             .takeIf { it.first > 0f && it.second > 0f },
+                        // Scala zero nel passaporto: angoli letti dalla camera (vedi PanoTag).
+                        anglesMeasured = ordered.all { it.second!!.panScale == 0f && it.second!!.tiltScale == 0f },
                         onPreview = onPreview,
                         view = view,
                         onProgress = onProgress,
@@ -866,6 +875,8 @@ class PanoramaStitchJob(
         tuning: StitchTuning = StitchTuning(),
         /** Con che taratura erano state scattate queste foto; null se non lo sappiamo. */
         scaleAtShot: Pair<Float, Float>? = null,
+        /** Gli angoli li ha letti la camera: vedi [PanoramaStitcher.stitch]. */
+        anglesMeasured: Boolean = false,
         /** La fase intermedia, se c'è chi la sa mostrare. Senza, la cucitura va dritta. */
         onPreview: (suspend (PanoramaPreview) -> AfterPreview)? = null,
         /** Il punto di vista già scelto: si cuce e basta, senza fermarsi a chiedere. */
@@ -875,8 +886,18 @@ class PanoramaStitchJob(
         // La memoria si misura adesso, non all'avvio: quanta ne sia libera dipende da cosa
         // stava facendo il telefono un minuto fa.
         val stitcher = PanoramaStitcher(onProgress, tuning, MemoryBudget.measure(context))
+        val tele = LunaOptics.isTele(LunaOptics.zoomForCatalogFov(horizontalFovDegrees))
         val outcome = stitcher
-            .stitch(shots, horizontalFovDegrees, fillNadir, wideSearch, onPreview, view)
+            .stitch(
+                shots,
+                horizontalFovDegrees,
+                fillNadir,
+                wideSearch,
+                anglesMeasured = anglesMeasured,
+                knownCropFactor = knownFrameCrop(tele),
+                onPreview = onPreview,
+                view = view,
+            )
             .getOrThrow()
         // La correzione da girare al profilo del gimbal, resa ripetibile.
         //
@@ -907,10 +928,10 @@ class PanoramaStitchJob(
             )
         }
         outcome.report.measuredFrameCropFactor?.let { crop ->
-            onFrameCrop(crop)
+            onFrameCrop(crop, tele)
             log.info(
-                "FOTOGRAMMA MISURATO",
-                "La camera consegna il %.1f%% del fotogramma dichiarato. Da adesso il "
+                "FOTOGRAMMA MISURATO · ${if (tele) "TELEOBIETTIVO" else "LENTE PRINCIPALE"}",
+                "La camera consegna il %.1f%% del fotogramma dichiarato. Si misura una volta sola: da adesso il "
                     .format(crop * 100f) +
                     "pianificatore distanzia gli scatti su questa larghezza: la sovrapposizione " +
                     "chiesta diventa quella ottenuta.",

@@ -35,8 +35,10 @@ firmware 1.1.15):
 
 ### Misurato su questa camera, firmware v1.1.22 (31/10/2026)
 
-Dal PC collegato al Wi-Fi della camera (`_temp\luna_angle_probe.py`, poi la prova dal vivo
-`GimbalAbsoluteLiveTest` con le classi dell'app):
+Dal PC collegato al Wi-Fi della camera, prima con uno script di prova e poi con la prova dal
+vivo `GimbalAbsoluteLiveTest`, che usa le classi dell'app. Si rilancia così, con la camera
+accesa e il telefono staccato (la camera accetta un solo controllo alla volta):
+`LUNA_LIVE=1` nell'ambiente e `testDebugUnitTest --tests "it.persoft.lunaultra.GimbalAbsoluteLiveTest"`.
 
 | prova | risultato |
 |---|---|

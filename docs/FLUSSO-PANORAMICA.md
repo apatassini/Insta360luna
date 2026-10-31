@@ -29,6 +29,12 @@ SCATTO                       il gimbal percorre la griglia — a gradi, dove il
                              fuga scelto. Anche tutte in fila, se i job sono più d'uno.
 ```
 
+Nella schermata **Panoramica** lo scatto sferico e la copertura scelta a mano si escludono: con
+la sferica accesa la copertura è tutta la corsa del gimbal e la sovrapposizione è fissa al 20%,
+quindi la scheda «Quanto coprire» e i chip della sovrapposizione **spariscono** e al loro posto c'è
+la riga «20% · fissa nello scatto sferico». Lasciarli visibili faceva cambiare gradi e percentuali
+a vuoto, con gli scatti sempre quelli: lì cambia il numero solo lo zoom.
+
 Il principio dietro la divisione: **le due parti costose sono separate dalle due decisioni.**
 L'allineamento si fa una volta e si conserva; la scelta del punto di vista è istantanea perché
 lavora sul conservato; l'unione a piena risoluzione parte quando c'è tempo, non quando c'è

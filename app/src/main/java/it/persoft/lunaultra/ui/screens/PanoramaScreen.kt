@@ -48,7 +48,6 @@ import it.persoft.lunaultra.ui.components.LabeledValue
 import it.persoft.lunaultra.ui.components.LoadMeter
 import it.persoft.lunaultra.ui.components.percent
 import it.persoft.lunaultra.ui.components.MetricRow
-import it.persoft.lunaultra.ui.components.StatusChip
 import it.persoft.lunaultra.ui.components.MetricTile
 import it.persoft.lunaultra.ui.components.NumberField
 import it.persoft.lunaultra.ui.components.ToggleRow
@@ -90,6 +89,7 @@ fun PanoramaScreen(viewModel: MainViewModel) {
     // Il piano si rifà a ogni modifica: il numero di scatti è la cosa che decide se ne vale
     // la pena, e va saputo prima di cominciare.
     LaunchedEffect(
+        sequence.panoramaSpherical,
         sequence.panoramaHorizontalDegrees,
         sequence.panoramaVerticalDegrees,
         sequence.panoramaOverlapPercent,
@@ -168,15 +168,21 @@ fun PanoramaScreen(viewModel: MainViewModel) {
             } else if (sequence.panoramaSpherical) {
                 Hint("Serve la calibrazione: i gradi dello scatto sferico vengono dai fine corsa misurati.")
             }
+            // Con la sferica accesa copertura e sovrapposizione non contano: lasciarle lì da
+            // toccare faceva credere che cambiassero qualcosa — gradi e percentuali mossi a
+            // vuoto, e gli scatti sempre quelli. Si tolgono, e si dice perché.
+            if (sequence.panoramaSpherical) {
+                Hint(
+                    "Copertura e sovrapposizione le decide la sferica: tutta la corsa del gimbal, " +
+                        "al 20%. Cambia gli scatti solo lo zoom. Spegnila per sceglierle tu.",
+                )
+            }
         }
 
-        SectionCard(
+        if (!sequence.panoramaSpherical) SectionCard(
             title = "Quanto coprire",
             icon = LunaIcons.Panorama,
             accent = Luna.Pano,
-            trailing = {
-                if (sequence.panoramaSpherical) StatusChip("decisa dalla sferica", Luna.OnSurfaceDim)
-            },
         ) {
             val active = PanoramaPreset.matching(
                 sequence.panoramaHorizontalDegrees,
@@ -249,7 +255,9 @@ fun PanoramaScreen(viewModel: MainViewModel) {
             }
             val fov = LunaOptics.fieldOfView(settings.photo.zoomScale, sequence.panoramaAspect, calibration.cropFor(settings.photo.zoomScale))
             LabeledValue("Campo visivo", "%.0f° × %.0f° · %s".format(fov.horizontalDegrees, fov.verticalDegrees, fov.lensLabel))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            if (sequence.panoramaSpherical) {
+                LabeledValue("Sovrapposizione", "20% · fissa nello scatto sferico")
+            } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Text("Sovrapposizione", style = MaterialTheme.typography.labelSmall, color = Luna.OnSurfaceDim)
                 listOf(20, 30, 40).forEach { percent ->
                     FilterChip(

@@ -16,6 +16,7 @@ import it.persoft.lunaultra.media.CameraWriteProbe
 import it.persoft.lunaultra.media.LocationDiary
 import it.persoft.lunaultra.media.MediaRepository
 import it.persoft.lunaultra.media.PositionLog
+import it.persoft.lunaultra.stitch.KnownLens
 import it.persoft.lunaultra.stitch.PanoJobList
 import it.persoft.lunaultra.stitch.PanoramaStitchJob
 import it.persoft.lunaultra.net.EventLog
@@ -132,11 +133,14 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                 )
             }
         },
-        onFrameCrop = { crop ->
+        onFrameCrop = { crop, declaredFov ->
             // Si sostituisce invece di comporsi: la misura e' sempre riferita al campo visivo
             // di catalogo, quindi ogni unione ne produce lo stesso valore assoluto.
-            if (kotlin.math.abs(calibrationStore.state.value.frameCropFactor - crop) > 0.005f) {
-                calibrationStore.update { it.withFrameCrop(crop) }
+            val known = calibrationStore.state.value
+            if (kotlin.math.abs(known.frameCropFactor - crop) > 0.005f ||
+                kotlin.math.abs(known.frameCropDeclaredFov - declaredFov) > 0.5f
+            ) {
+                calibrationStore.update { it.withFrameCrop(crop, declaredFov) }
                 log.info(
                     "RITAGLIO DEL FOTOGRAMMA AGGIORNATO",
                     "La camera consegna il %.1f%% del fotogramma dichiarato: e' il numero su cui "
@@ -144,6 +148,15 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                         "il pianificatore distanziera' gli scatti d'ora in avanti.",
                 )
             }
+        },
+        knownLens = { declaredFov ->
+            val profile = calibrationStore.state.value
+            KnownLens.choose(
+                declaredFov = declaredFov,
+                overrideFov = settingsStore.state.value.stitch.fovOverrideDegrees,
+                cropFactor = profile.frameCropFactor,
+                cropMeasuredAtFov = profile.frameCropDeclaredFov,
+            )
         },
         gimbalScaleNow = {
             val profile = calibrationStore.state.value

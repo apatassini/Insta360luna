@@ -353,7 +353,10 @@ class GimbalCalibrator(
                 firmware = firmware,
                 panLimits = panLimits,
                 tiltLimits = tiltLimits,
-            ).copy(frameCropFactor = previous.frameCropFactor)
+            ).copy(
+                frameCropFactor = previous.frameCropFactor,
+                frameCropDeclaredFov = previous.frameCropDeclaredFov,
+            )
             if (!profile.isValid) {
                 throw IllegalStateException(
                     "${profile.invalidReason ?: "profilo incompleto"} " +

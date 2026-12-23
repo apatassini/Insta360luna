@@ -302,6 +302,11 @@ per piccoli angoli del Levenberg–Marquardt di Hugin e Autopano.
 Limiti: rollio oltre **4°** vuol dire punti cattivi e si torna alla sola traslazione; la
 focale invece **si limita, non si annulla** — di serie ±20%, tetto ±35%.
 
+Questo vale solo quando il campo visivo è quello di catalogo. Se è noto — messo a mano, misurato
+contro la gravità in questa panoramica, o da una precedente allo stesso zoom — la focale esce
+dalle incognite: **una lente sola per tutte le foto** (`KnownLens`). La scala letta nei punti
+resta nel log come controllo.
+
 > **Bug corretto.** Bastava che la focale vera fosse più del 4% diversa dalla specifica perché
 > l'*intera* correzione — traslazione e rollio compresi — venisse scartata in silenzio. Una
 > specifica ottimistica non è un buon motivo per rinunciare all'allineamento.

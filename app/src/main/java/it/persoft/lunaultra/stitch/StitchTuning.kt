@@ -38,6 +38,14 @@ data class StitchTuning(
     val rollFocal: Boolean = true,
 
     /**
+     * Partire dal rollio misurato dalla gravità, foto per foto.
+     *
+     * Spento finché non se ne è controllato il **segno** su foto vere: col segno sbagliato
+     * raddoppierebbe l'errore invece di toglierlo. Il log scrive il rollio di ogni foto apposta.
+     */
+    val gravityRoll: Boolean = false,
+
+    /**
      * Quanto la focale stimata può allontanarsi da quella dichiarata dalla specifica.
      *
      * I 20 mm equivalenti da cui nasce il campo visivo sono un numero di catalogo, non una

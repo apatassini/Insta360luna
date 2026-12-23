@@ -115,7 +115,9 @@ class PanoramaStitchJob(
      * scatti su un fotogramma piu' largo di quello vero, e la sovrapposizione chiesta non e'
      * quella che si ottiene.
      */
-    private val onFrameCrop: (Float) -> Unit = { },
+    private val onFrameCrop: (crop: Float, declaredFov: Float) -> Unit = { _, _ -> },
+    /** La lente già nota per un campo di catalogo: a mano, o misurata da un'unione precedente. */
+    private val knownLens: (declaredFov: Float) -> KnownLens? = { null },
     /** La taratura del gimbal in vigore adesso: si scrive nei tag e serve a non correggere due volte. */
     private val gimbalScaleNow: () -> Pair<Float, Float> = { 1f to 1f },
 ) {
@@ -844,6 +846,13 @@ class PanoramaStitchJob(
         }
     }
 
+    /**
+     * La lente da usare. Il ritaglio salvato vale solo per le foto col passaporto: delle altre non
+     * si sa nemmeno se le ha scattate la Luna. Il campo messo a mano vale sempre.
+     */
+    private fun lensFor(declaredFov: Float, wideSearch: Boolean): KnownLens? =
+        knownLens(declaredFov)?.takeIf { it.manual || !wideSearch }
+
     private suspend fun stitchAndSave(
         shots: List<PanoramaShot>,
         horizontalFovDegrees: Float,
@@ -863,7 +872,7 @@ class PanoramaStitchJob(
         // stava facendo il telefono un minuto fa.
         val stitcher = PanoramaStitcher(onProgress, tuning, MemoryBudget.measure(context))
         val outcome = stitcher
-            .stitch(shots, horizontalFovDegrees, fillNadir, wideSearch, onPreview, view)
+            .stitch(shots, horizontalFovDegrees, fillNadir, wideSearch, onPreview, view, lensFor(horizontalFovDegrees, wideSearch))
             .getOrThrow()
         // La correzione da girare al profilo del gimbal, resa ripetibile.
         //
@@ -894,7 +903,7 @@ class PanoramaStitchJob(
             )
         }
         outcome.report.measuredFrameCropFactor?.let { crop ->
-            onFrameCrop(crop)
+            onFrameCrop(crop, horizontalFovDegrees)
             log.info(
                 "FOTOGRAMMA MISURATO",
                 "La camera consegna il %.1f%% del fotogramma dichiarato. Da adesso il "
@@ -983,7 +992,10 @@ class PanoramaStitchJob(
                 },
                 tuning = variant.tuning,
                 memory = MemoryBudget.measure(context),
-            ).stitch(trio, horizontalFovDegrees, fillNadir = false, wideSearch = wideSearch)
+            ).stitch(
+                trio, horizontalFovDegrees, fillNadir = false, wideSearch = wideSearch,
+                knownLens = lensFor(horizontalFovDegrees, wideSearch),
+            )
             outcome.onSuccess { out ->
                 val name = save(
                     out.bitmap,

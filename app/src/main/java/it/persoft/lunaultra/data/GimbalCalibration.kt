@@ -143,6 +143,9 @@ data class GimbalCalibrationProfile(
      * vale uguale a 1× come a 12×.
      */
     val frameCropFactor: Float = 1f,
+
+    /** Il campo di catalogo a cui il ritaglio è stato misurato: dice a quale zoom vale. Zero = ignoto. */
+    val frameCropDeclaredFov: Float = 0f,
 ) {
     val isValid: Boolean
         get() = schemaVersion == CURRENT_SCHEMA && calibratedAtMs > 0L &&
@@ -349,8 +352,8 @@ data class GimbalCalibrationProfile(
      * al campo visivo di catalogo, quindi ogni unione produce lo stesso numero assoluto e
      * moltiplicarli fra loro lo farebbe scivolare via a ogni panoramica.
      */
-    fun withFrameCrop(factor: Float): GimbalCalibrationProfile =
-        copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+    fun withFrameCrop(factor: Float, declaredFov: Float): GimbalCalibrationProfile =
+        copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f), frameCropDeclaredFov = declaredFov)
 
     /** Inversa della curva: trasforma la velocità richiesta nell'intensità da inviare. */
     fun commandForMotionFraction(desiredFraction: Float, panAxis: Boolean): Float {

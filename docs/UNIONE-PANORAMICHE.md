@@ -302,6 +302,16 @@ per piccoli angoli del Levenberg–Marquardt di Hugin e Autopano.
 Limiti: rollio oltre **4°** vuol dire punti cattivi e si torna alla sola traslazione; la
 focale invece **si limita, non si annulla** — di serie ±20%, tetto ±35%.
 
+**Il barilotto** (`BarrelEstimator`) si misura dopo il primo allineamento, su tutte le giunzioni
+insieme: un coefficiente solo, `r' = r·(1 + k·r²)` con `r` che vale 1 sull'angolo. Si applica
+solo se supera l'incertezza, se due metà delle giunzioni danno lo stesso numero e se la
+correzione calcolata su una metà fa combaciare meglio l'altra; allora si riallinea da capo.
+Altrimenti la lente resta com'è, e la scheda dice perché.
+
+**Le coordinate di scatto** arrivano dal passaporto nell'EXIF o, per le copie che non ce
+l'hanno, dal diario dell'app (`ShotDiary`), sotto il nome del file. Se mancano solo ad alcune
+foto, le altre tengono le loro e quelle si mettono intorno (`mergeSpots`).
+
 Questo vale solo quando il campo visivo è quello di catalogo. Se è noto — messo a mano, misurato
 contro la gravità in questa panoramica, o da una precedente allo stesso zoom — la focale esce
 dalle incognite: **una lente sola per tutte le foto** (`KnownLens`). La scala letta nei punti

@@ -48,6 +48,8 @@ data class PreparedPano(
     val jobId: String,
     /** Il campo visivo orizzontale del fotogramma intero, in gradi. */
     val fovDegrees: Float,
+    /** Il barilotto misurato: gli appunti scritti prima non ce l'hanno, e vale zero. */
+    val barrel: Float = 0f,
     val spherical: Boolean,
     val frames: List<PreparedFrame>,
 )
@@ -220,7 +222,7 @@ class PreparedPreview private constructor(
             val images = plan.frames.map { frame ->
                 BitmapFactory.decodeFile(File(directory, frame.image).absolutePath) ?: return null
             }
-            val lens = PinholeLens(images.first().width, images.first().height, plan.fovDegrees)
+            val lens = PinholeLens(images.first().width, images.first().height, plan.fovDegrees, plan.barrel)
             PreparedPreview(
                 images = images,
                 placements = plan.frames.map {

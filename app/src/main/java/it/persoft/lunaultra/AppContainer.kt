@@ -19,6 +19,8 @@ import it.persoft.lunaultra.media.PositionLog
 import it.persoft.lunaultra.stitch.KnownLens
 import it.persoft.lunaultra.stitch.PanoJobList
 import it.persoft.lunaultra.stitch.PanoramaStitchJob
+import it.persoft.lunaultra.stitch.ShotDiary
+import it.persoft.lunaultra.stitch.ShotLog
 import it.persoft.lunaultra.net.EventLog
 import it.persoft.lunaultra.net.TcpClient
 import it.persoft.lunaultra.net.WifiNetworkBinder
@@ -54,6 +56,14 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
         file = File(appContext.filesDir, "gimbal_calibration.json"),
         serializer = GimbalCalibrationProfile.serializer(),
         default = GimbalCalibrationProfile(),
+        scope = scope,
+    )
+
+    /** Gli angoli di ogni scatto di panoramica, per nome di file. */
+    private val shotStore = JsonFileStore(
+        file = File(appContext.filesDir, "shot_angles.json"),
+        serializer = ShotLog.serializer(),
+        default = ShotLog(),
         scope = scope,
     )
 
@@ -162,6 +172,7 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
             val profile = calibrationStore.state.value
             profile.panAngularScale to profile.tiltAngularScale
         },
+        shotDiary = ShotDiary(shotStore),
     )
 
     /** Le panoramiche scattate e non ancora unite: scaricate, marcate, in attesa del via. */
@@ -179,5 +190,6 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
         favoritesStore.load()
         panoJobStore.load()
         positionStore.load()
+        shotStore.load()
     }
 }

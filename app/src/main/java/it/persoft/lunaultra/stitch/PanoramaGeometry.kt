@@ -49,11 +49,52 @@ class PinholeLens(
     val imageWidth: Int,
     val imageHeight: Int,
     val horizontalFovDegrees: Float,
+    /**
+     * Il barilotto: di quanto si sposta un punto sull'angolo del fotogramma, come frazione della
+     * sua distanza dal centro. Negativo stringe verso il centro (barile), positivo allarga
+     * (cuscino), zero è la lente rettilineare. Vale per tutte le foto: la lente è una sola.
+     */
+    val barrel: Float = 0f,
 ) {
     val focalPixels: Float = (imageWidth / 2f) / tan(horizontalFovDegrees.toRadians() / 2f)
 
     /** Il campo verticale non si assume: discende dalla focale e dall'altezza vera del file. */
     val verticalFovDegrees: Float = 2f * atan2(imageHeight / 2f, focalPixels).toDegrees()
+
+    /** Uno diviso il quadrato della semidiagonale: porta i raggi a valere 1 sull'angolo. */
+    private val invCorner = 1f / ((imageWidth / 2f) * (imageWidth / 2f) + (imageHeight / 2f) * (imageHeight / 2f))
+
+    /** Quanto si vede davvero, barilotto compreso: senza barilotto è il campo di sopra. */
+    val coveredHorizontalDegrees: Float
+    val coveredVerticalDegrees: Float
+
+    init {
+        val corner = straighten(imageWidth / 2f, imageHeight / 2f)
+        coveredHorizontalDegrees = 2f * atan2(imageWidth / 2f * corner, focalPixels).toDegrees()
+        coveredVerticalDegrees = 2f * atan2(imageHeight / 2f * corner, focalPixels).toDegrees()
+    }
+
+    /**
+     * Per quanto va moltiplicata la distanza dal centro passando dal punto ideale a quello che
+     * la lente disegna. Oltre [BARREL_REACH] il termine si ferma: un polinomio lasciato correre
+     * si ripiega, e riporterebbe dentro la foto direzioni che la foto non ha mai visto.
+     */
+    fun bend(dx: Float, dy: Float): Float {
+        if (barrel == 0f) return 1f
+        return 1f + barrel * min((dx * dx + dy * dy) * invCorner, BARREL_REACH)
+    }
+
+    /** L'inverso di [bend]: dal punto trovato nella foto a quello ideale. */
+    fun straighten(dx: Float, dy: Float): Float {
+        if (barrel == 0f) return 1f
+        val seen = sqrt((dx * dx + dy * dy) * invCorner)
+        if (seen < 1e-6f) return 1f
+        var ideal = seen
+        repeat(BARREL_STEPS) {
+            ideal -= (ideal * (1f + barrel * ideal * ideal) - seen) / (1f + 3f * barrel * ideal * ideal)
+        }
+        return ideal / seen
+    }
 
     /**
      * Da una direzione nel sistema del fotogramma al pixel che la guarda.
@@ -64,15 +105,25 @@ class PinholeLens(
      */
     fun project(x: Float, y: Float, z: Float): SourcePoint {
         if (z <= MIN_FORWARD) return SourcePoint(0f, 0f, inside = false)
-        val px = imageWidth / 2f + focalPixels * x / z
-        val py = imageHeight / 2f - focalPixels * y / z
+        val dx = focalPixels * x / z
+        val dy = focalPixels * y / z
+        val bend = bend(dx, dy)
+        val px = imageWidth / 2f + dx * bend
+        val py = imageHeight / 2f - dy * bend
         val inside = px >= 0f && py >= 0f && px <= imageWidth - 1f && py <= imageHeight - 1f
         return SourcePoint(px, py, inside)
     }
 
-    private companion object {
+    companion object {
         /** Sotto questo la divisione prospettica esplode: è il piano dietro l'obiettivo. */
-        const val MIN_FORWARD = 1e-4f
+        private const val MIN_FORWARD = 1e-4f
+
+        /** Fin dove cresce il barilotto, in quadrati di semidiagonale. Lo stesso numero è nello shader. */
+        const val BARREL_REACH = 2f
+
+        /** Oltre questo il polinomio non è più invertibile dentro [BARREL_REACH]. */
+        const val BARREL_LIMIT = 0.12f
+        private const val BARREL_STEPS = 5
     }
 }
 
@@ -231,8 +282,8 @@ class PanoramaCanvas(
             verticalLimitDegrees: Float = 0f,
         ): PanoramaCanvas {
             require(placements.isNotEmpty()) { "Nessun fotogramma da unire" }
-            val halfH = lens.horizontalFovDegrees / 2f
-            val halfV = lens.verticalFovDegrees / 2f
+            val halfH = lens.coveredHorizontalDegrees / 2f
+            val halfV = lens.coveredVerticalDegrees / 2f
             val minPan = placements.minOf { it.effectivePan } - halfH
             val maxPan = placements.maxOf { it.effectivePan } + halfH
             val minTilt = placements.minOf { it.effectiveTilt } - halfV
@@ -521,8 +572,11 @@ class FrameProjector(
         val rolledX = worldX * cosRoll + tiltedY * sinRoll
         val rolledY = -worldX * sinRoll + tiltedY * cosRoll
 
-        var px = halfWidth + focal * (rolledX * scale) / tiltedZ
-        var py = halfHeight - focal * (rolledY * scale) / tiltedZ
+        val dx = focal * (rolledX * scale) / tiltedZ
+        val dy = focal * (rolledY * scale) / tiltedZ
+        val bend = lens.bend(dx, dy)
+        var px = halfWidth + dx * bend
+        var py = halfHeight - dy * bend
         if (warp != null && px >= 0f && py >= 0f && px <= maxX && py <= maxY) {
             val shiftedX = px + warp.shiftX(px, py)
             val shiftedY = py + warp.shiftY(px, py)
@@ -553,8 +607,11 @@ fun frameToWorld(
     placement: FramePlacement,
     lens: PinholeLens,
 ): FloatArray {
-    val u = (pixelX - lens.imageWidth / 2f) / (lens.focalPixels * placement.focalScale)
-    val v = (lens.imageHeight / 2f - pixelY) / (lens.focalPixels * placement.focalScale)
+    val dx = pixelX - lens.imageWidth / 2f
+    val dy = lens.imageHeight / 2f - pixelY
+    val straight = lens.straighten(dx, dy)
+    val u = dx * straight / (lens.focalPixels * placement.focalScale)
+    val v = dy * straight / (lens.focalPixels * placement.focalScale)
 
     // Rotazione diretta del rollio: l'inversa di quella applicata nella proiezione.
     val roll = placement.rollDegrees.toRadians()
@@ -1002,7 +1059,7 @@ fun verticalReachOf(
     lens: PinholeLens,
     limitDegrees: Float,
 ): Float {
-    val half = lens.verticalFovDegrees / 2f
+    val half = lens.coveredVerticalDegrees / 2f
     val top = placements.maxOf { it.effectiveTilt } + half
     val bottom = placements.minOf { it.effectiveTilt } - half
     val seen = max(abs(top), abs(bottom))

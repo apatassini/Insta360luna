@@ -109,6 +109,8 @@ data class StitchTuning(
      * locale di Autopano.
      */
     val localWarp: Boolean = true,
+    /** Misura il barilotto sui punti in comune, e lo corregge solo se le foto lo confermano. */
+    val barrelAuto: Boolean = true,
 
     /**
      * Quanto forte deforma: 1 leggera, 2 media, 3 forte.

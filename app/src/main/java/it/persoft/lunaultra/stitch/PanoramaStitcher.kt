@@ -41,6 +41,8 @@ data class PanoramaShot(
      */
     val measuredTiltDegrees: Float? = null,
     val measuredRollDegrees: Float? = null,
+    /** L'angolo è quello scritto allo scatto, non uno ritrovato guardando le foto. */
+    val fromCoordinates: Boolean = false,
 )
 
 /** Cosa è successo durante l'unione, per chi guarda e per il log. */
@@ -401,7 +403,7 @@ class PanoramaStitcher(
             } else {
                 null
             }
-            val lens = if (measuredFov != null) {
+            var lens = if (measuredFov != null) {
                 lensNotes += ("Campo visivo misurato contro la gravità: %.2f° invece dei %.2f° " +
                     "dichiarati (la camera ritaglia il %.0f%% del fotogramma)").format(
                     measuredFov,
@@ -696,7 +698,7 @@ class PanoramaStitcher(
             onProgress(0.10f, "Allineo i fotogrammi")
             val refineStartedAt = System.currentTimeMillis()
             val refineCpuAt = coreMillis()
-            val refinement = refine(
+            var refinement = refine(
                 frames = frames,
                 initial = placements,
                 lens = lens,
@@ -704,6 +706,39 @@ class PanoramaStitcher(
                 wideSearch = wideSearch,
                 attitudeKnown = haveAttitude,
             )
+            if (tuning.barrelAuto) {
+                // Quanto può scostarsi la focale mentre si misura il barilotto: niente se l'ha
+                // messa a mano l'utente, poco se è misurata, di più se è solo quella di catalogo.
+                val focalTolerance = when {
+                    knownLens?.manual == true -> 0.001f
+                    lensLocked -> 0.01f
+                    else -> 0.04f
+                }
+                val barrel = BarrelEstimator.estimate(refinement.joints, lens, focalTolerance)
+                var applied = false
+                if (barrel.outcome == BarrelVerdict.Outcome.CORRECT) {
+                    // Con la lente giusta l'allineamento si rifà da capo: ritoccare quello vecchio
+                    // lascerebbe a pan e rollio l'errore che si erano presi per compensare.
+                    onProgress(0.10f, "Barilotto trovato: riallineo con la lente corretta")
+                    val again = refine(
+                        frames = frames,
+                        initial = placements,
+                        lens = barrel.lens,
+                        canvas = provisional,
+                        wideSearch = wideSearch,
+                        attitudeKnown = haveAttitude,
+                    )
+                    // L'ultima parola è alle foto: se con la lente corretta si agganciano meno
+                    // dettagli di prima, si tiene l'allineamento di prima.
+                    applied = again.aligned.count { it } >= refinement.aligned.count { it } &&
+                        again.joints.sumOf { it.points.size } >= refinement.joints.sumOf { it.points.size } * 9 / 10
+                    if (applied) {
+                        refinement = again
+                        lens = barrel.lens
+                    }
+                }
+                lensNotes += barrelNote(barrel, applied, sourceScale)
+            }
             val refineSeconds = (System.currentTimeMillis() - refineStartedAt) / 1000f
             val refineCores = coresUsed(refineCpuAt, refineStartedAt)
             placements = refinement.placements
@@ -1005,6 +1040,15 @@ class PanoramaStitcher(
             verdict.addAll(0, scaleNotes)
             verdict.addAll(0, attitudeNotes)
             verdict.addAll(0, lensNotes)
+            val located = shots.count { it.fromCoordinates }
+            verdict.add(
+                0,
+                if (located > 0) {
+                    "Coordinate di scatto usate per $located foto su ${shots.size}"
+                } else {
+                    "Nessuna coordinata di scatto: posizioni ritrovate guardando le foto"
+                },
+            )
             if (placements.size >= 2) {
                 var tightest = Float.MAX_VALUE
                 for (k in 1 until placements.size) {
@@ -1228,8 +1272,8 @@ class PanoramaStitcher(
         heapMb: Int,
         requested: Float,
     ): Float {
-        val wH = lens.horizontalFovDegrees + 2f * BBOX_MARGIN_DEGREES
-        val wV = lens.verticalFovDegrees + 2f * BBOX_MARGIN_DEGREES
+        val wH = lens.coveredHorizontalDegrees + 2f * BBOX_MARGIN_DEGREES
+        val wV = lens.coveredVerticalDegrees + 2f * BBOX_MARGIN_DEGREES
         val slackH = wH / 2f + OVERLAP_SLACK_DEGREES
         val slackV = wV / 2f + OVERLAP_SLACK_DEGREES
 
@@ -1360,7 +1404,7 @@ class PanoramaStitcher(
         override fun deformation(view: PanoramaView): PreviewShape {
             val turned = placements.map { it.seenFrom(view) }
             val projection = view.projection ?: projectionFor(turned, lens, fillNadir)
-            val half = lens.verticalFovDegrees / 2f
+            val half = lens.coveredVerticalDegrees / 2f
             val seen = max(
                 abs(turned.maxOf { it.effectiveTilt } + half),
                 abs(turned.minOf { it.effectiveTilt } - half),
@@ -1409,6 +1453,7 @@ class PanoramaStitcher(
                         PreparedPano(
                             jobId = directory.name,
                             fovDegrees = lens.horizontalFovDegrees,
+                            barrel = lens.barrel,
                             spherical = fillNadir,
                             frames = entries,
                         ),
@@ -1773,7 +1818,26 @@ class PanoramaStitcher(
         val warps: List<LocalWarp?>,
         /** Le poche righe che decidono il giudizio, per la scheda in app. */
         val verdict: List<String>,
+        /** I dettagli in comune, giunzione per giunzione: è su questi che si misura la lente. */
+        val joints: List<SharedJoint>,
     )
+
+    /** L'esito della verifica del barilotto, in una riga e con i numeri in pixel dell'originale. */
+    private fun barrelNote(barrel: BarrelVerdict, applied: Boolean, sourceScale: Float): String {
+        val measured = "%+.2f%% sull'angolo ± %.2f".format(barrel.barrel * 100f, barrel.uncertainty * 100f)
+        // Già pronti: `measured` contiene un segno di percentuale, e un secondo format lo leggerebbe
+        // come un'istruzione.
+        val before = "%.1f px".format(barrel.errorBefore * sourceScale)
+        val after = "%.1f px".format(barrel.errorAfter * sourceScale)
+        return when {
+            applied -> "Barilotto corretto: $measured, errore sulle giunzioni di controprova da $before a $after"
+            barrel.outcome == BarrelVerdict.Outcome.CORRECT ->
+                "Barilotto letto ($measured) ma non applicato: con la correzione si agganciavano meno dettagli"
+            barrel.outcome == BarrelVerdict.Outcome.ABSENT ->
+                "Barilotto verificato, niente da correggere: $measured, errore $before senza e $after con"
+            else -> "Barilotto non misurabile su queste foto: giunzioni poche o discordi, lente lasciata com'è"
+        }
+    }
 
     /**
      * Corregge la posizione di ogni fotogramma con la registrazione a piramide.
@@ -1904,6 +1968,7 @@ class PanoramaStitcher(
         val photometric = mutableListOf<FloatArray>()
         val warps = arrayOfNulls<LocalWarp>(frames.size)
         val focalEstimates = mutableListOf<Float>()
+        val joints = mutableListOf<SharedJoint>()
         val keptCounts = mutableListOf<Int>()
         val thresholds = mutableListOf<Float>()
         var overruledCount = 0
@@ -2192,6 +2257,17 @@ class PanoramaStitcher(
                 rollDegrees = placements[index].rollDegrees + rollDegrees,
                 focalScale = focalScale,
             )
+            kept.groupBy { it[13].toInt() }.forEach { (anchor, points) ->
+                joints += SharedJoint(
+                    fixed = placements[anchor],
+                    moving = placements[index],
+                    points = points.map { p ->
+                        // Il pixel di partenza si ritrova dalla direzione: il vicino non si è più mosso.
+                        val start = projectToFrame(p[8], p[9], placements[anchor], lens)
+                        SharedPoint(start.x, start.y, p[10], p[11])
+                    },
+                )
+            }
 
             // Il campo di deformazione locale: con il piazzamento finale in mano si torna sui
             // punti di controllo e si guarda dove la geometria li prevede *adesso*. Quello che
@@ -2352,7 +2428,7 @@ class PanoramaStitcher(
                 add("Deformazione locale non applicata: punti di controllo insufficienti")
             }
         }
-        return Refinement(placements, notes, worst, aligned, photometric, warps.toList(), verdict)
+        return Refinement(placements, notes, worst, aligned, photometric, warps.toList(), verdict, joints)
     }
 
     private class ControlPointTally(val candidates: Int, val kept: List<FloatArray>)
@@ -3826,6 +3902,7 @@ class PanoramaStitcher(
             workingHeight = frame.height,
             focalPixels = lens.focalPixels,
             focalScale = placement.focalScale,
+            barrel = lens.barrel,
             panDegrees = placement.effectivePan,
             cosTilt = cos(tilt),
             sinTilt = sin(tilt),
@@ -4159,8 +4236,8 @@ class PanoramaStitcher(
         val full = if (fullResSampling) frame.awaitFullResolution() else null
         decodeMillis += System.currentTimeMillis() - decodeStartedAt
         val margin = BBOX_MARGIN_DEGREES
-        val halfH = lens.horizontalFovDegrees / 2f + margin
-        val halfV = lens.verticalFovDegrees / 2f + margin
+        val halfH = lens.coveredHorizontalDegrees / 2f + margin
+        val halfV = lens.coveredVerticalDegrees / 2f + margin
         val startLon = canvas.centerPanDegrees - canvas.horizontalDegrees / 2f
 
         val col0 = floor((placement.effectivePan - halfH - startLon) * canvas.pixelsPerDegree).toInt()

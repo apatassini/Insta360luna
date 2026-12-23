@@ -145,6 +145,8 @@ data class StitchSettings(
      * centro ottico, e quello che è vicino si sposta più di quello che è lontano.
      */
     val localWarp: Boolean = false,
+    /** Misura il barilotto della lente a ogni unione, e lo corregge solo se c'è davvero. */
+    val barrelAuto: Boolean = true,
 
     /**
      * Di quanto la focale misurata può discostarsi da quella dichiarata, in percento. I

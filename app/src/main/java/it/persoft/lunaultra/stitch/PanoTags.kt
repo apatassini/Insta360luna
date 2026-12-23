@@ -1,6 +1,7 @@
 package it.persoft.lunaultra.stitch
 
 import androidx.exifinterface.media.ExifInterface
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Locale
 
@@ -17,6 +18,7 @@ import java.util.Locale
  * nessun visore tocca. Il formato è nostro e versionato:
  * `LUNAPANO2|id|indice|totale|pan|tilt|fov|scalaPan|scalaTilt`.
  */
+@Serializable
 data class PanoTag(
     val panoramaId: String,
     val index: Int,

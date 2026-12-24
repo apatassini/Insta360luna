@@ -198,8 +198,14 @@ Move-Item -LiteralPath $apkTemporaneo -Destination (Join-Path $Destinazione $nom
 Move-Item -LiteralPath $manifestTemporaneo -Destination (Join-Path $Destinazione 'aggiornamento.txt') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pagina-aggiornamenti.html') `
     -Destination (Join-Path $Destinazione 'index.html') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'htaccess-lunaultra') `
-    -Destination (Join-Path $Destinazione '.htaccess') -Force
+# Sul disco del sito i file col punto davanti risultano nascosti, e Windows rifiuta di
+# sovrascriverli: si copia solo se e' cambiato, senno' lo script muore qui prima di GitHub.
+$htaccess = Join-Path $PSScriptRoot 'htaccess-lunaultra'
+$htaccessSito = Join-Path $Destinazione '.htaccess'
+if (-not (Test-Path -LiteralPath $htaccessSito) -or
+    (Get-FileHash -LiteralPath $htaccess).Hash -ne (Get-FileHash -LiteralPath $htaccessSito).Hash) {
+    Copy-Item -LiteralPath $htaccess -Destination $htaccessSito -Force
+}
 $sitoFatto = $true
 }
 

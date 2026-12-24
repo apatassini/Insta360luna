@@ -116,14 +116,16 @@ class PanoramaStitchJob(
      * scatti su un fotogramma piu' largo di quello vero, e la sovrapposizione chiesta non e'
      * quella che si ottiene.
      */
-    private val onFrameCrop: (crop: Float, tele: Boolean) -> Unit = { _, _ -> },
+    private val onFrameCrop: (crop: Float, tele: Boolean, declaredFov: Float) -> Unit = { _, _, _ -> },
     /**
-     * Il ritaglio già misurato per questo obiettivo, o null. Quando c'è, l'unione parte da lì e
-     * non rimisura: il campo visivo di un obiettivo non cambia da una panoramica all'altra.
+     * La lente già nota per un campo di catalogo e un obiettivo: messa a mano, o misurata da
+     * un'unione precedente. Quando è quella giusta l'unione parte da lì e non rimisura.
      */
-    private val knownFrameCrop: (tele: Boolean) -> Float? = { null },
+    private val knownLens: (declaredFov: Float, tele: Boolean) -> KnownLens? = { _, _ -> null },
     /** La taratura del gimbal in vigore adesso: si scrive nei tag e serve a non correggere due volte. */
     private val gimbalScaleNow: () -> Pair<Float, Float> = { 1f to 1f },
+    /** Gli angoli ricordati per nome di file, per le foto che il passaporto non ce l'hanno dentro. */
+    private val shotDiary: ShotDiary? = null,
 ) {
 
     /**
@@ -136,6 +138,45 @@ class PanoramaStitchJob(
      */
     private fun scaleForTags(angles: List<ShotAngle>): Pair<Float, Float> =
         if (angles.isNotEmpty() && angles.all { it.measured }) 0f to 0f else gimbalScaleNow()
+
+    /**
+     * Ricorda a che angolo è stata scattata ogni foto, sotto il nome che le ha dato la camera.
+     *
+     * Si chiama a sequenza finita, che la panoramica si unisca subito o no: è l'unico momento in
+     * cui si sa, e da lì in poi vale per qualunque copia di quel file.
+     */
+    fun rememberAngles(angles: List<ShotAngle>, panoramaId: String, fovDegrees: Float) {
+        rememberShots(
+            angles.map { it.uri.orEmpty().substringAfterLast('/') },
+            angles,
+            panoramaId,
+            fovDegrees,
+        )
+    }
+
+    private fun rememberShots(names: List<String>, angles: List<ShotAngle>, panoramaId: String, fovDegrees: Float) {
+        val (panScale, tiltScale) = scaleForTags(angles)
+        val shots = names.zip(angles).mapIndexed { index, (name, angle) ->
+            DiaryShot(
+                name,
+                PanoTag(
+                    panoramaId = panoramaId,
+                    index = index + 1,
+                    count = angles.size,
+                    panDegrees = angle.panDegrees,
+                    tiltDegrees = angle.tiltDegrees,
+                    fovDegrees = fovDegrees,
+                    panScale = panScale,
+                    tiltScale = tiltScale,
+                ),
+            )
+        }
+        shotDiary?.remember(shots.filter { it.name.isNotBlank() })
+    }
+
+    /** Il passaporto di una foto: quello che ha dentro, o quello che ci si ricorda di lei. */
+    private fun tagOf(file: File, name: String = file.name): PanoTag? =
+        PanoTags.read(file) ?: shotDiary?.find(name)
 
     suspend fun run(
         before: List<MediaItem>,
@@ -183,6 +224,7 @@ class PanoramaStitchJob(
                     label = "Scatto ${index + 1}",
                     measuredTiltDegrees = attitude?.pitchDegrees,
                     measuredRollDegrees = attitude?.rollDegrees,
+                    fromCoordinates = true,
                 )
             }
 
@@ -217,6 +259,7 @@ class PanoramaStitchJob(
         runCatching {
             require(angles.size >= 2) { "La panoramica ha prodotto meno di due scatti" }
             val paired = pairByUri(after, angles) ?: pairByArrival(before, after, angles)
+            rememberShots(paired.map { it.first.name }, paired.map { it.second }, panoramaId, horizontalFovDegrees)
             val dir = jobDirFor(panoramaId)
             // Tutto il lavoro sporco — file parziale, riscrittura EXIF — avviene in una
             // cartella privata dell'app: in DCIM Android nega i nomi non-media (il «.part»
@@ -301,8 +344,8 @@ class PanoramaStitchJob(
             MediaScannerConnection.scanFile(context, files.map { it.absolutePath }.toTypedArray(), null, null)
             log.info(
                 "JOB DI PROVA CREATO",
-                "${files.size} foto scelte a mano in ${dir.path}. Nessun angolo dichiarato: " +
-                    "l'unione assume una fila e cerca largo. Si rilancia quante volte si vuole.",
+                "${files.size} foto scelte a mano in ${dir.path}. Coordinate di scatto note per " +
+                    "${files.count { tagOf(it) != null }}. Si rilancia quante volte si vuole.",
             )
             files
         }.onFailure { log.warn("JOB DI PROVA NON CREATO", it.message) }
@@ -436,7 +479,13 @@ class PanoramaStitchJob(
         // panoramica per conto loro, buttarle è sbagliato quanto tenerle: si fa **un lavoro
         // per ciascuna**, e chi le ha scelte decide quale unire.
         onProgress(0.7f, "Guardo quante panoramiche sono")
-        val groups = groupsOf(ordered, horizontalFovDegrees, onProgress)
+        // Se lo dicono gli scatti non si guarda: ogni passaporto porta il nome della sua panoramica.
+        val tags = order.map { tagOf(files[it], names[it]) }
+        val groups = if (tags.all { it != null }) {
+            ordered.indices.groupBy { tags[it]!!.panoramaId }.values.filter { it.size >= 2 }
+        } else {
+            groupsOf(ordered, horizontalFovDegrees, onProgress)
+        }
         val alone = ordered.indices.filter { index -> groups.none { index in it } }
         if (alone.isNotEmpty()) {
             log.warn(
@@ -609,7 +658,7 @@ class PanoramaStitchJob(
 
             // Se ogni foto porta il passaporto della stessa panoramica, non c'è niente da
             // indovinare: ordine dai numeri, angoli esatti dai tag, ricerca stretta.
-            val tags = files.map { PanoTags.read(it) }
+            val tags = files.map { tagOf(it) }
             val sameId = tags.all { it != null } &&
                 tags.mapNotNull { it?.panoramaId }.distinct().size == 1
             if (sameId) {
@@ -624,12 +673,14 @@ class PanoramaStitchJob(
                         label = "Foto ${tag.index}",
                         measuredTiltDegrees = attitude?.pitchDegrees,
                         measuredRollDegrees = attitude?.rollDegrees,
+                        fromCoordinates = true,
                     )
                 }
                 log.info(
                     "UNIONE MANUALE · FOTO RICONOSCIUTE",
                     "Panorama ${ordered.first().second!!.panoramaId}: ${shots.size} foto con angoli " +
-                        "esatti dai tag EXIF. Niente ipotesi, ricerca stretta.",
+                        "di scatto (${files.count { PanoTags.read(it) != null }} dai file, gli altri dal " +
+                        "diario dell'app). Niente ipotesi, ricerca stretta.\n" + coordinatesOf(shots),
                 )
                 return@runCatching if (testMode) {
                     stitchTestVariants(shots, fov, wideSearch = false, shotAtMs = shotAtMs, base = tuning, onProgress = onProgress)
@@ -658,7 +709,8 @@ class PanoramaStitchJob(
             // gimbal. L'inclinazione e il rollio arrivano dalla gravità, che non si sbaglia e
             // non ha bisogno di taratura; resta da indovinare solo il pan.
             val attitudes = files.map { InstaTrailer.readAttitude(it) }
-            val shots = discoverShots(files, attitudes, horizontalFovDegrees, overlapPercent, onProgress)
+            val discovered = discoverShots(files, attitudes, horizontalFovDegrees, overlapPercent, onProgress)
+            val shots = withCoordinates(files, tags, attitudes, discovered)
             if (testMode) {
                 stitchTestVariants(shots, horizontalFovDegrees, wideSearch = true, shotAtMs = shotAtMs, base = tuning, onProgress = onProgress)
             } else {
@@ -669,6 +721,64 @@ class PanoramaStitchJob(
                 )
             }
         }.onFailure { log.warn("PANORAMICA NON UNITA", it.message) }
+    }
+
+    private fun coordinatesOf(shots: List<PanoramaShot>): String = shots.joinToString(" · ") {
+        "%s %+.1f°/%+.1f°%s".format(
+            it.label,
+            it.panDegrees,
+            it.tiltDegrees,
+            if (it.fromCoordinates) "" else " (ritrovata)",
+        )
+    }
+
+    /**
+     * Quando le coordinate ci sono solo per alcune foto, quelle si usano lo stesso.
+     *
+     * Bastava una foto senza passaporto e si ripartiva da zero per tutte, buttando angoli esatti
+     * che c'erano. Ora chi li ha li tiene, e gli altri si mettono al posto trovato guardandole.
+     * La ricerca resta larga, perché per questi ultimi il posto è un'ipotesi.
+     */
+    private fun withCoordinates(
+        files: List<File>,
+        tags: List<PanoTag?>,
+        attitudes: List<ShotAttitude?>,
+        discovered: List<PanoramaShot>,
+    ): List<PanoramaShot> {
+        val known = tags.filterNotNull()
+        if (known.size < 2 || known.map { it.panoramaId }.distinct().size != 1) return discovered
+        val byFile = discovered.associateBy { it.file }
+        val merged = mergeSpots(
+            written = tags.map { tag -> tag?.let { Spot(it.panDegrees, it.tiltDegrees) } },
+            seen = files.map { file -> byFile[file]?.let { Spot(it.panDegrees, it.tiltDegrees) } },
+        )
+        if (merged == null) {
+            log.warn(
+                "UNIONE MANUALE · COORDINATE NON USATE",
+                "${known.size} foto su ${files.size} hanno le coordinate di scatto, ma non vanno " +
+                    "d'accordo con i dettagli che le foto hanno in comune: comandano i dettagli.",
+            )
+            return discovered
+        }
+        val gravity = attitudes.all { it != null }
+        val shots = files.indices.mapNotNull { index ->
+            val spot = merged[index] ?: return@mapNotNull null
+            PanoramaShot(
+                file = files[index],
+                panDegrees = spot.panDegrees,
+                tiltDegrees = spot.tiltDegrees,
+                label = byFile[files[index]]?.label ?: "Foto ${index + 1}",
+                measuredTiltDegrees = if (gravity) attitudes[index]?.pitchDegrees else null,
+                measuredRollDegrees = if (gravity) attitudes[index]?.rollDegrees else null,
+                fromCoordinates = tags[index] != null,
+            )
+        }
+        log.info(
+            "UNIONE MANUALE · COORDINATE PARZIALI",
+            "${known.size} foto su ${files.size} con le coordinate di scatto, le altre messe intorno " +
+                "a loro.\n" + coordinatesOf(shots),
+        )
+        return shots
     }
 
     /**
@@ -866,6 +976,14 @@ class PanoramaStitchJob(
         }
     }
 
+    /**
+     * La lente da usare. Il ritaglio salvato vale solo per le foto col passaporto: delle altre non
+     * si sa nemmeno se le ha scattate la Luna. Il campo messo a mano vale sempre.
+     */
+    private fun lensFor(declaredFov: Float, wideSearch: Boolean): KnownLens? =
+        knownLens(declaredFov, LunaOptics.isTele(LunaOptics.zoomForCatalogFov(declaredFov)))
+            ?.takeIf { it.manual || !wideSearch }
+
     private suspend fun stitchAndSave(
         shots: List<PanoramaShot>,
         horizontalFovDegrees: Float,
@@ -894,9 +1012,9 @@ class PanoramaStitchJob(
                 fillNadir,
                 wideSearch,
                 anglesMeasured = anglesMeasured,
-                knownCropFactor = knownFrameCrop(tele),
                 onPreview = onPreview,
                 view = view,
+                knownLens = lensFor(horizontalFovDegrees, wideSearch),
             )
             .getOrThrow()
         // La correzione da girare al profilo del gimbal, resa ripetibile.
@@ -928,7 +1046,7 @@ class PanoramaStitchJob(
             )
         }
         outcome.report.measuredFrameCropFactor?.let { crop ->
-            onFrameCrop(crop, tele)
+            onFrameCrop(crop, tele, horizontalFovDegrees)
             log.info(
                 "FOTOGRAMMA MISURATO · ${if (tele) "TELEOBIETTIVO" else "LENTE PRINCIPALE"}",
                 "La camera consegna il %.1f%% del fotogramma dichiarato. Si misura una volta sola: da adesso il "
@@ -1017,7 +1135,10 @@ class PanoramaStitchJob(
                 },
                 tuning = variant.tuning,
                 memory = MemoryBudget.measure(context),
-            ).stitch(trio, horizontalFovDegrees, fillNadir = false, wideSearch = wideSearch)
+            ).stitch(
+                trio, horizontalFovDegrees, fillNadir = false, wideSearch = wideSearch,
+                knownLens = lensFor(horizontalFovDegrees, wideSearch),
+            )
             outcome.onSuccess { out ->
                 val name = save(
                     out.bitmap,

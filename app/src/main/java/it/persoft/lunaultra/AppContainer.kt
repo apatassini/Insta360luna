@@ -17,8 +17,11 @@ import it.persoft.lunaultra.media.CameraWriteProbe
 import it.persoft.lunaultra.media.LocationDiary
 import it.persoft.lunaultra.media.MediaRepository
 import it.persoft.lunaultra.media.PositionLog
+import it.persoft.lunaultra.stitch.KnownLens
 import it.persoft.lunaultra.stitch.PanoJobList
 import it.persoft.lunaultra.stitch.PanoramaStitchJob
+import it.persoft.lunaultra.stitch.ShotDiary
+import it.persoft.lunaultra.stitch.ShotLog
 import it.persoft.lunaultra.net.EventLog
 import it.persoft.lunaultra.net.TcpClient
 import it.persoft.lunaultra.net.WifiNetworkBinder
@@ -54,6 +57,14 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
         file = File(appContext.filesDir, "gimbal_calibration.json"),
         serializer = GimbalCalibrationProfile.serializer(),
         default = GimbalCalibrationProfile(),
+        scope = scope,
+    )
+
+    /** Gli angoli di ogni scatto di panoramica, per nome di file. */
+    private val shotStore = JsonFileStore(
+        file = File(appContext.filesDir, "shot_angles.json"),
+        serializer = ShotLog.serializer(),
+        default = ShotLog(),
         scope = scope,
     )
 
@@ -141,12 +152,16 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                 )
             }
         },
-        onFrameCrop = { crop, tele ->
+        onFrameCrop = { crop, tele, declaredFov ->
             // Si sostituisce invece di comporsi: la misura e' sempre riferita al campo visivo
-            // di catalogo, quindi ogni unione ne produce lo stesso valore assoluto. E arriva
-            // solo la prima volta per obiettivo: dopo, l'unione parte dal valore salvato.
-            if (calibrationStore.state.value.measuredCrop(tele) == null) {
-                calibrationStore.update { it.withFrameCrop(crop, tele) }
+            // di catalogo, quindi ogni unione ne produce lo stesso valore assoluto. Arriva solo
+            // quando l'unione ha misurato davvero: con il ritaglio gia' noto per questo
+            // obiettivo, a questo zoom e formato, parte da quello e non rimisura.
+            val known = calibrationStore.state.value
+            if (kotlin.math.abs(known.cropOf(tele) - crop) > 0.005f ||
+                kotlin.math.abs(known.cropDeclaredFovOf(tele) - declaredFov) > 0.5f
+            ) {
+                calibrationStore.update { it.withFrameCrop(crop, tele, declaredFov) }
                 log.info(
                     "RITAGLIO DEL FOTOGRAMMA AGGIORNATO",
                     "La camera consegna il %.1f%% del fotogramma dichiarato: e' il numero su cui "
@@ -155,11 +170,20 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
                 )
             }
         },
-        knownFrameCrop = { tele -> calibrationStore.state.value.measuredCrop(tele) },
+        knownLens = { declaredFov, tele ->
+            val profile = calibrationStore.state.value
+            KnownLens.choose(
+                declaredFov = declaredFov,
+                overrideFov = settingsStore.state.value.stitch.fovOverrideDegrees,
+                cropFactor = profile.cropOf(tele),
+                cropMeasuredAtFov = profile.cropDeclaredFovOf(tele),
+            )
+        },
         gimbalScaleNow = {
             val profile = calibrationStore.state.value
             profile.panAngularScale to profile.tiltAngularScale
         },
+        shotDiary = ShotDiary(shotStore),
     )
 
     /** Le panoramiche scattate e non ancora unite: scaricate, marcate, in attesa del via. */
@@ -177,5 +201,6 @@ class AppContainer(context: Context, private val scope: CoroutineScope) {
         favoritesStore.load()
         panoJobStore.load()
         positionStore.load()
+        shotStore.load()
     }
 }

@@ -160,6 +160,12 @@ data class GimbalCalibrationProfile(
      * firmware, sulla camera che sa dire dove si trova si rimisura a gradi in un minuto.
      */
     val measuredByAngles: Boolean = false,
+
+    /** Il campo di catalogo a cui [frameCropFactor] è stato misurato: dice a quale zoom e formato vale. Zero = ignoto. */
+    val frameCropDeclaredFov: Float = 0f,
+
+    /** Lo stesso per [teleFrameCropFactor]. */
+    val teleFrameCropDeclaredFov: Float = 0f,
 ) {
     val isValid: Boolean
         get() = schemaVersion == CURRENT_SCHEMA && calibratedAtMs > 0L &&
@@ -366,20 +372,29 @@ data class GimbalCalibrationProfile(
      * al campo visivo di catalogo, quindi ogni unione produce lo stesso numero assoluto e
      * moltiplicarli fra loro lo farebbe scivolare via a ogni panoramica.
      */
-    fun withFrameCrop(factor: Float, tele: Boolean = false): GimbalCalibrationProfile =
+    fun withFrameCrop(factor: Float, tele: Boolean = false, declaredFov: Float = 0f): GimbalCalibrationProfile =
         if (tele) {
-            copy(teleFrameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+            copy(teleFrameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f), teleFrameCropDeclaredFov = declaredFov)
         } else {
-            copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f))
+            copy(frameCropFactor = factor.coerceIn(MIN_CROP_FACTOR, 1f), frameCropDeclaredFov = declaredFov)
         }
 
-    /** Il ritaglio dell'obiettivo che si usa a questo zoom. */
-    fun cropFor(zoomScale: Int): Float =
-        if (it.persoft.lunaultra.timelapse.LunaOptics.isTele(zoomScale)) teleFrameCropFactor else frameCropFactor
+    /** Riprende i ritagli di un altro profilo: rifare la taratura del gimbal non cambia gli obiettivi. */
+    fun withLensesOf(other: GimbalCalibrationProfile): GimbalCalibrationProfile = copy(
+        frameCropFactor = other.frameCropFactor,
+        teleFrameCropFactor = other.teleFrameCropFactor,
+        frameCropDeclaredFov = other.frameCropDeclaredFov,
+        teleFrameCropDeclaredFov = other.teleFrameCropDeclaredFov,
+    )
 
-    /** Il ritaglio misurato di questo obiettivo, o null se nessuna panoramica l'ha ancora misurato. */
-    fun measuredCrop(tele: Boolean): Float? =
-        (if (tele) teleFrameCropFactor else frameCropFactor).takeIf { it < 1f }
+    /** Il ritaglio di un obiettivo; uno se nessuna panoramica l'ha ancora misurato. */
+    fun cropOf(tele: Boolean): Float = if (tele) teleFrameCropFactor else frameCropFactor
+
+    /** Il campo di catalogo a cui quel ritaglio è stato misurato; zero se non si sa. */
+    fun cropDeclaredFovOf(tele: Boolean): Float = if (tele) teleFrameCropDeclaredFov else frameCropDeclaredFov
+
+    /** Il ritaglio dell'obiettivo che si usa a questo zoom. */
+    fun cropFor(zoomScale: Int): Float = cropOf(it.persoft.lunaultra.timelapse.LunaOptics.isTele(zoomScale))
 
     /** Inversa della curva: trasforma la velocità richiesta nell'intensità da inviare. */
     fun commandForMotionFraction(desiredFraction: Float, panAxis: Boolean): Float {

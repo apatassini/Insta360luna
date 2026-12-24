@@ -96,9 +96,12 @@ Un raggio con `z ≤ 0` è dietro la camera e non ha nessun pixel: va scartato, 
 cambia da una panoramica all'altra, e la Luna ne ha due: la lente principale (1× e 2×) e il
 teleobiettivo (3× e oltre). Il ritaglio — la frazione di fotogramma che il file consegna, in
 tangente — sta nel profilo, uno per obiettivo (`frameCropFactor`, `teleFrameCropFactor`; 1 =
-non ancora misurato). Alla prima panoramica con un obiettivo l'unione lo misura e lo salva; da
-lì in avanti parte da `specifica × ritaglio` e non rimisura più (`knownCropFactor`). Lo zoom
-dell'obiettivo si ricava dal campo di catalogo del job (`LunaOptics.zoomForCatalogFov`).
+non ancora misurato), insieme al campo di catalogo a cui è stato misurato. Alla prima panoramica
+l'unione lo misura e lo salva; da lì in avanti, con lo stesso zoom e lo stesso formato, parte da
+`specifica × ritaglio` e non rimisura più. A uno zoom o a un formato diverso il ritaglio salvato è
+solo il punto di partenza, e si rimisura (`KnownLens.locked`). Il campo messo a mano nelle
+impostazioni vince su tutto. Lo zoom si ricava dal campo di catalogo del job
+(`LunaOptics.zoomForCatalogFov`).
 
 La misura, quella volta, si fa sulle coppie di cui l'angolo vero è noto: in colonna quando
 l'inclinazione viene dalla gravità, e **anche affiancate** quando il pan l'ha letto la camera
@@ -300,6 +303,10 @@ grande convinzione: si è vista proporre +22,7° con il 91% di concordanza. Oltr
 correzione la proposta viene messa alla prova contro l'ipotesi «non spostare niente», e vince
 quella che i punti confermano (serve che l'alternativa ne trovi almeno 1,5× tanti).
 
+Con gli angoli letti dalla camera la prova comincia a **1°** e a parità di punti vince l'angolo
+letto. Il 31/10/2026 (interno, sera, ISO 6400) una foto della fila bassa era stata spostata di
+3,68° con il 39% di concordanza: sotto i sei gradi nessuno l'aveva messa in dubbio.
+
 ### 4.3 Bundle adjustment: spostamento, rollio, focale insieme
 
 Ogni punto porta il suo residuo `(rLon, rLat)` e la sua posizione `(u, v)` in gradi dal centro
@@ -323,14 +330,20 @@ per piccoli angoli del Levenberg–Marquardt di Hugin e Autopano.
 Limiti: rollio oltre **4°** vuol dire punti cattivi e si torna alla sola traslazione; la
 focale invece **si limita, non si annulla** — di serie ±20%, tetto ±35%.
 
-**La distorsione, misurata e non ancora corretta.** Con gli angoli letti dalla camera quello
-che resta dopo spostamento, rollio e focale, e cresce verso i bordi, è la distorsione radiale
-dell'obiettivo. Il modello è `distorto = ideale · (1 + k1·ρ²)`; un dettaglio visto da due foto
-porta l'errore di entrambe, e nella sovrapposizione il residuo vale `k1 · (ρm²·xm − ρf²·xf)`.
-`DistortionTally` stima k1 ai minimi quadrati su tutti i punti (almeno 60) e il verdetto dice di
-quanti pixel sposta l'angolo del fotogramma. Per ora è una misura: la correzione arriverà se il
-numero dice che conta. Senza angoli veri non si calcola, perché l'errore di puntamento si
-mescolerebbe alla distorsione.
+La focale è un'incognita solo quando il campo visivo è quello di catalogo. Se è noto — messo a
+mano, misurato in questa panoramica, o da una precedente con lo stesso obiettivo, zoom e formato —
+esce dal sistema: **una lente sola per tutte le foto** (`KnownLens`). La scala letta nei punti resta
+nel log come controllo.
+
+**Il barilotto** (`BarrelEstimator`) si misura dopo il primo allineamento, su tutte le giunzioni
+insieme: un coefficiente solo, `r' = r·(1 + k·r²)` con `r` che vale 1 sull'angolo. Si applica
+solo se supera l'incertezza, se due metà delle giunzioni danno lo stesso numero e se la
+correzione calcolata su una metà fa combaciare meglio l'altra; allora si riallinea da capo.
+Altrimenti la lente resta com'è, e la scheda dice perché.
+
+**Le coordinate di scatto** arrivano dal passaporto nell'EXIF o, per le copie che non ce
+l'hanno, dal diario dell'app (`ShotDiary`), sotto il nome del file. Se mancano solo ad alcune
+foto, le altre tengono le loro e quelle si mettono intorno (`mergeSpots`).
 
 > **Bug corretto.** Bastava che la focale vera fosse più del 4% diversa dalla specifica perché
 > l'*intera* correzione — traslazione e rollio compresi — venisse scartata in silenzio. Una

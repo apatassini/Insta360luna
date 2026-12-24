@@ -433,6 +433,15 @@ fun SettingsScreen(viewModel: MainViewModel, onOpenDiagnostics: () -> Unit) {
                     icon = LunaIcons.Photo,
                 )
                 ToggleRow(
+                    title = "Barilotto della lente",
+                    subtitle = "Lo misura da sola sui dettagli in comune fra le foto, e lo " +
+                        "corregge soltanto se la correzione fa combaciare meglio anche le " +
+                        "giunzioni su cui non è stata calcolata. L'esito è scritto nella scheda",
+                    checked = settings.stitch.barrelAuto,
+                    onCheckedChange = { on -> viewModel.updateStitch { it.copy(barrelAuto = on) } },
+                    icon = LunaIcons.Photo,
+                )
+                ToggleRow(
                     title = "Deformazione locale",
                     subtitle = "Assorbe la parallasse: il gimbal non ruota attorno al centro " +
                         "dell'obiettivo, e ciò che è vicino si sposta più di ciò che è lontano",

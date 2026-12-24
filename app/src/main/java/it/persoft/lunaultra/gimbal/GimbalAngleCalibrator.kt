@@ -293,10 +293,8 @@ internal fun buildAngleProfile(
         tiltLimits = limits(tiltMinDeg, tiltMaxDeg, panAxis = false),
         panAngularScale = 1f,
         tiltAngularScale = 1f,
-        frameCropFactor = previous.frameCropFactor,
-        teleFrameCropFactor = previous.teleFrameCropFactor,
         measuredByAngles = true,
-    )
+    ).withLensesOf(previous)
 }
 
 /** L'intensità a cui il formato del profilo riferisce il tempo di corsa fra i fine corsa. */

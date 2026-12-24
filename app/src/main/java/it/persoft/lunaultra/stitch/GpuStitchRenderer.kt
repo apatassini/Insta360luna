@@ -617,6 +617,7 @@ uniform vec2  uWorkingSize;     // dimensioni della copia di lavoro
 uniform vec2  uHalfImage;       // metà della copia di lavoro
 uniform float uFocal;
 uniform float uFocalScale;
+uniform float uBarrel;          // barilotto della lente, 0 = nessuno
 uniform float uPanDegrees;
 uniform float uCosTilt;
 uniform float uSinTilt;
@@ -735,10 +736,9 @@ bool sampleFrame(float col, float row, out float feather, out vec3 colour) {
     float rx =  wx * uCosRoll + ty * uSinRoll;
     float ry = -wx * uSinRoll + ty * uCosRoll;
 
-    vec2 p = vec2(
-        uHalfImage.x + uFocal * (rx * uFocalScale) / tz,
-        uHalfImage.y - uFocal * (ry * uFocalScale) / tz
-    );
+    // Il barilotto, come PinholeLens.bend: raggio normalizzato alla semidiagonale, fermo a due.
+    vec2 q = uFocal * uFocalScale * vec2(rx, -ry) / tz;
+    vec2 p = uHalfImage + q * (1.0 + uBarrel * min(dot(q, q) * uInvNorm, 2.0));
 
     // La deformazione locale si applica solo a chi era già dentro: come sulla CPU, un punto
     // fuori campo resta fuori invece di essere trascinato dentro dal campo.
@@ -902,6 +902,7 @@ class GpuFrameUniforms(
     private val workingHeight: Int,
     private val focalPixels: Float,
     private val focalScale: Float,
+    private val barrel: Float,
     private val panDegrees: Float,
     private val cosTilt: Float,
     private val sinTilt: Float,
@@ -926,6 +927,7 @@ class GpuFrameUniforms(
         GLES30.glUniform2f(location("uHalfImage"), workingWidth / 2f, workingHeight / 2f)
         GLES30.glUniform1f(location("uFocal"), focalPixels)
         GLES30.glUniform1f(location("uFocalScale"), focalScale)
+        GLES30.glUniform1f(location("uBarrel"), barrel)
         GLES30.glUniform1f(location("uPanDegrees"), panDegrees)
         GLES30.glUniform1f(location("uCosTilt"), cosTilt)
         GLES30.glUniform1f(location("uSinTilt"), sinTilt)

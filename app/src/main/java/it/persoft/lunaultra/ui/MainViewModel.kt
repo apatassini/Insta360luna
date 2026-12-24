@@ -2235,8 +2235,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun stitchPanoramaIfRequested(shots: List<ShotAngle>) {
         val seq = sequence.value
-        if (!seq.autoStitchPanorama || shots.size < 2) return
+        if (shots.size < 2) return
         if (!seq.waypoints.all { it.generatedByPanoramaPlanner }) return
+        // Gli angoli si ricordano sempre, anche se adesso non si unisce niente: chi riprende
+        // queste foto dalla galleria fra un mese deve ritrovarli.
+        container.stitchJob.rememberAngles(
+            angles = shots,
+            panoramaId = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()),
+            fovDegrees = LunaOptics.fieldOfView(settings.value.photo.zoomScale, seq.panoramaAspect).horizontalDegrees,
+        )
+        if (!seq.autoStitchPanorama) return
         if (stitchJob?.isActive == true) return
         // Qui resta il campo visivo **di catalogo**, di proposito: e' il riferimento contro
         // cui l'unione misura il ritaglio, e passarle un valore gia' corretto renderebbe la
@@ -2696,6 +2704,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             seamMinimalDifference = stitch.seamMinimalDifference,
             focusAwareSeam = stitch.focusAwareSeam,
             localWarp = stitch.localWarp,
+            barrelAuto = stitch.barrelAuto,
             focalFreedom = stitch.focalFreedomPercent.coerceIn(0, 35) / 100f,
             warpStrength = stitch.warpStrength,
             projection = when (stitch.projectionCode) {

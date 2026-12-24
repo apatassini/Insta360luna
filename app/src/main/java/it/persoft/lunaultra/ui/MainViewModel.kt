@@ -1062,10 +1062,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun captureWaypoint() {
         viewModelScope.launch {
-            // Acquisisce la posizione solo dopo il vettore zero: così il tempo fra l'ultimo
-            // comando e lo stop entra nella stima e non sposta il punto.
-            container.gimbal.stop()
-            val current = ptz.value
+            // A gimbal fermo, e letta dalla camera dove lei la sa dire: la stima, dopo un po' di
+            // levetta, può essere lontana decine di gradi da dove si sta guardando.
+            val current = container.gimbal.settledPosition()
             val jpeg = container.preview.captureThumbnailJpeg()
             val pointIndex = sequence.value.waypoints.size
             val name = nextWaypointName(pointIndex)
@@ -1077,6 +1076,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tilt = current.tilt,
                         positionModelVersion = Waypoint.CURRENT_POSITION_MODEL_VERSION,
                         previewJpegBase64 = Waypoint.encodePreview(jpeg),
+                        readFromCamera = current.fromCamera,
                     ),
                 )
             }
@@ -1084,8 +1084,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 message = "WAYPOINT ${pointIndex + 1} MEMORIZZATO · $name",
                 detail = buildString {
                     appendLine("Ordine percorso: ${pointIndex + 1}")
-                    appendLine("Pan stimato: %.3f°".format(current.pan))
-                    appendLine("Tilt stimato: %.3f°".format(current.tilt))
+                    appendLine("Pan: %.3f°".format(current.pan))
+                    appendLine("Tilt: %.3f°".format(current.tilt))
                     append("Posizione da camera: ${current.fromCamera}")
                     if (jpeg == null) append("\nMiniatura: non disponibile (attiva l'anteprima prima di memorizzare)")
                 },
@@ -1119,8 +1119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateWaypointToCurrent(id: String) {
         viewModelScope.launch {
-            container.gimbal.stop()
-            val current = ptz.value
+            val current = container.gimbal.settledPosition()
             val jpeg = container.preview.captureThumbnailJpeg()
             val previous = sequence.value.waypoints.firstOrNull { it.id == id }
             val pointIndex = sequence.value.waypoints.indexOfFirst { it.id == id }
@@ -1133,6 +1132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 tilt = current.tilt,
                                 positionModelVersion = Waypoint.CURRENT_POSITION_MODEL_VERSION,
                                 previewJpegBase64 = Waypoint.encodePreview(jpeg),
+                                readFromCamera = current.fromCamera,
                             )
                         } else it
                     },
@@ -2776,6 +2776,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (seq.hasUnverifiedManualWaypoints) {
             showMessage("Aggiorna ogni punto con ‘Qui’: serve la foto di controllo per verificare partenza e arrivo")
+            return
+        }
+        if (container.gimbal.absolute.value == true && seq.hasEstimatedWaypoints) {
+            showMessage("Aggiorna ogni punto con ‘Qui’: erano salvati a stima, adesso la camera dice l'angolo vero")
             return
         }
         viewModelScope.launch {

@@ -679,8 +679,8 @@ corsa e velocità dalla camera invece di dedurli dalle immagini. Dettagli in
 [docs/GIMBAL-E-TARATURA.md](docs/GIMBAL-E-TARATURA.md), sezione 0.
 
 **A velocità**, sempre per i movimenti con una durata (video, timelapse) e per tutto sui
-firmware vecchi: l'app invia comandi ripetuti a ~10 Hz e integra la posizione stimata (dead
-reckoning). `PHONE_COMMAND_SET_PTZ_OPTION` (72), che sembrava la via per la posizione assoluta,
+firmware vecchi: l'app invia comandi ripetuti e integra la posizione stimata (dead reckoning),
+che durante la ripresa si corregge rileggendo l'angolo, dove la camera lo dice. `PHONE_COMMAND_SET_PTZ_OPTION` (72), che sembrava la via per la posizione assoluta,
 è un'opzione di fabbrica: nessun campo d'angolo.
 
 Le velocità massime in °/s si tarano in Impostazioni → Movimento manuale (o in Diagnostica,

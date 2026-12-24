@@ -685,7 +685,8 @@ fun SettingsScreen(viewModel: MainViewModel, onOpenDiagnostics: () -> Unit) {
                 )
                 ToggleRow(
                     title = "Correzione visiva automatica",
-                    subtitle = "Allinea Punto 1 e arrivi confrontando i punti di controllo delle miniature",
+                    subtitle = "Allinea Punto 1 e arrivi confrontando le miniature. Se la camera dice da sé " +
+                        "l'angolo del gimbal non serve: le immagini si controllano, ma non lo spostano",
                     checked = gimbal.visualWaypointCorrection,
                     onCheckedChange = { on ->
                         viewModel.updateGimbal { it.copy(visualWaypointCorrection = on) }

@@ -181,7 +181,7 @@ class TimelapseEngine(
     @Volatile
     private var runningMode: ShootingMode = ShootingMode.VIDEO
 
-    fun start(sequence: TimelapseSequence, tickHz: Int = 10) {
+    fun start(sequence: TimelapseSequence) {
         if (_state.value.running) {
             log.warn("Sequenza già in esecuzione")
             return
@@ -190,7 +190,7 @@ class TimelapseEngine(
             _state.value = RunState(phase = RunPhase.IDLE, message = "Servono almeno 2 punti")
             return
         }
-        job = scope.launch { run(sequence, tickHz) }
+        job = scope.launch { run(sequence) }
     }
 
     /** STOP di emergenza: ferma il gimbal e la registrazione il prima possibile. */
@@ -203,7 +203,7 @@ class TimelapseEngine(
         scope.launch { shutdown(aborted = true, reason = reason) }
     }
 
-    private suspend fun run(sequence: TimelapseSequence, tickHz: Int) {
+    private suspend fun run(sequence: TimelapseSequence) {
         val traceId = System.currentTimeMillis().toString().takeLast(8)
         controlRecording = sequence.controlRecording
         runningMode = sequence.mode
@@ -264,7 +264,7 @@ class TimelapseEngine(
 
             when (sequence.mode) {
                 ShootingMode.FOTO -> runPhotos(sequence)
-                else -> runContinuous(sequence, durations, total, tickHz, traceId)
+                else -> runContinuous(sequence, durations, total, traceId)
             }
 
             shutdown(aborted = false, reason = "Sequenza completata")
@@ -281,7 +281,6 @@ class TimelapseEngine(
         sequence: TimelapseSequence,
         durations: List<Float>,
         total: Float,
-        tickHz: Int,
         traceId: String,
     ) {
         if (sequence.mode == ShootingMode.TIMELAPSE_CAMERA && sequence.configureCameraTimelapse) {
@@ -304,8 +303,6 @@ class TimelapseEngine(
             _state.value = _state.value.copy(elapsedSeconds = sequence.startHoldSeconds.coerceAtLeast(0f))
         }
 
-        val periodMs = (1000L / tickHz.coerceIn(1, 50)).coerceAtLeast(20L)
-        val stepSeconds = periodMs / 1000f
         var elapsedTotal = 0f
 
         for (legIndex in 0 until sequence.legCount) {
@@ -331,34 +328,29 @@ class TimelapseEngine(
 
             val startedAt = System.nanoTime()
             val legDeadline = startedAt + (legSeconds * 1_000_000_000.0).toLong()
-            var legElapsed = 0f
-            while (legElapsed < motionSeconds) {
-                if (!currentCoroutineContext().isActive) return
-                legElapsed = ((System.nanoTime() - startedAt) / 1_000_000_000.0).toFloat()
-                val t = (legElapsed / motionSeconds).coerceIn(0f, 1f)
-                // Dopo una correzione fotografica la stima può non coincidere più con le vecchie
-                // coordinate salvate: il tratto successivo parte dalla posizione realmente
-                // raggiunta, altrimenti il primo tick annullerebbe la correzione appena fatta.
-                val targetPan = Interpolation.position(atLegStart.pan, to.pan, t, sequence.interpolation, sequence.easingPeak)
-                val targetTilt = Interpolation.position(atLegStart.tilt, to.tilt, t, sequence.interpolation, sequence.easingPeak)
-
-                gimbal.driveTo(targetPan, targetTilt, stepSeconds)
-                    .onFailure { log.warn("Comando gimbal fallito: ${it.message}") }
-
+            // Si parte dalla posizione realmente raggiunta, non dalle coordinate salvate: se le due
+            // non coincidono, partire dalle seconde vorrebbe dire uno strappo al primo istante.
+            val pathAt = { seconds: Float ->
+                val t = (seconds / motionSeconds).coerceIn(0f, 1f)
+                Interpolation.position(atLegStart.pan, to.pan, t, sequence.interpolation, sequence.easingPeak) to
+                    Interpolation.position(atLegStart.tilt, to.tilt, t, sequence.interpolation, sequence.easingPeak)
+            }
+            gimbal.followPath(motionSeconds, pathAt) { legElapsed ->
+                val (targetPan, targetTilt) = pathAt(legElapsed)
                 _state.value = _state.value.copy(
                     phase = RunPhase.RUNNING,
                     legIndex = legIndex,
-                    legProgress = t,
+                    legProgress = (legElapsed / motionSeconds).coerceIn(0f, 1f),
                     elapsedSeconds = sequence.startHoldSeconds.coerceAtLeast(0f) + elapsedTotal + legElapsed,
                     targetPan = targetPan,
                     targetTilt = targetTilt,
                     message = "${from.name} → ${to.name}",
                 )
-                delay(periodMs)
-            }
-            // Allineamento esatto sul waypoint di arrivo, per evitare derive cumulative.
-            gimbal.driveTo(to.pan, to.tilt, stepSeconds)
+            }.onFailure { log.warn("Comando gimbal fallito: ${it.message}") }
+            // Solo lo stop, niente ultimo colpo verso il punto: a registrazione accesa si vedrebbe.
             gimbal.stop()
+            // Dove è arrivato davvero: va nel log qui sotto, ed è da lì che parte il tratto dopo.
+            if (gimbal.absolute.value == true) gimbal.readAngle()
 
             val estimatedArrivalJpeg = preview.logSnapshot(
                 message = "RUN $traceId · PUNTO ${legIndex + 2} RAGGIUNTO DALLA STIMA · ${to.name}",
@@ -720,8 +712,12 @@ class TimelapseEngine(
 
     /** Avvicinamento al primo waypoint prima di iniziare a registrare. */
     private suspend fun approach(pan: Float, tilt: Float) {
-        gimbal.moveToPosition(pan, tilt, minimumSeconds = MIN_APPROACH_SECONDS)
-            .getOrElse { throw IllegalStateException("Punto iniziale non raggiunto: ${it.message}", it) }
+        val moved = if (gimbal.absoluteAvailable()) {
+            gimbal.moveToPositionAtMaximum(pan, tilt)
+        } else {
+            gimbal.moveToPosition(pan, tilt, minimumSeconds = MIN_APPROACH_SECONDS)
+        }
+        moved.getOrElse { throw IllegalStateException("Punto iniziale non raggiunto: ${it.message}", it) }
         delay(PRE_RECORD_SETTLE_MS)
     }
 
@@ -782,6 +778,14 @@ class TimelapseEngine(
                 "Waypoint generato entro i fine corsa: uso le coordinate assolute del profilo e registro il frame reale nel log.",
                 imageJpeg = currentJpeg,
             )
+            return true
+        }
+        if (gimbal.absolute.value == true) {
+            // Con gli angoli letti la posizione è già quella giusta: un'immagine che non combacia
+            // parla della scena, e inseguirla sposta il gimbal da dove doveva stare (misurato:
+            // quattro impulsi, due gradi e mezzo di errore dove prima non ce n'era).
+            log.info("RUN $traceId · POSIZIONE LETTA DALLA CAMERA · $phase", targetDetail(target, gimbal.position.value))
+            logImageVerification(traceId, target, currentJpeg, "$phase · SOLA VERIFICA")
             return true
         }
         if (!settings.value.gimbal.visualWaypointCorrection) {
@@ -914,7 +918,7 @@ class TimelapseEngine(
         target: Waypoint,
         mode: ShootingMode,
     ): Float {
-        if (mode == ShootingMode.VIDEO) return 0f
+        if (mode == ShootingMode.VIDEO || gimbal.absolute.value == true) return 0f
         if (!settings.value.gimbal.visualWaypointCorrection || target.previewJpegBase64 == null) return 0f
         val desired = max(MIN_VISUAL_BUDGET_SECONDS, legSeconds * VISUAL_BUDGET_FRACTION)
         return min(desired, MAX_VISUAL_BUDGET_SECONDS)

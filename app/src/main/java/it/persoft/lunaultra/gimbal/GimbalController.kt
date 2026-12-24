@@ -8,6 +8,7 @@ import it.persoft.lunaultra.net.EventLog
 import it.persoft.lunaultra.protocol.LunaMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
@@ -143,6 +145,27 @@ class GimbalController(
         }
         onCameraPosition(state)
         return state
+    }
+
+    /**
+     * Ferma il gimbal e dice dove si è fermato: è la posizione da salvare in un punto.
+     *
+     * Dove la camera sa dirlo si legge da lei, e si aspetta che due letture di fila coincidano:
+     * dopo lo stop la testa scorre ancora per qualche decimo di secondo. Altrove resta la stima,
+     * e `fromCamera` falso lo dice a chi salva.
+     */
+    suspend fun settledPosition(): PtzState {
+        stop()
+        if (!absoluteAvailable()) return _position.value
+        var last = readAngle() ?: return _position.value
+        repeat(SETTLE_READINGS) {
+            delay(ANGLE_POLL_MS)
+            val now = readAngle() ?: return last
+            val moved = max(abs(now.pan - last.pan), abs(now.tilt - last.tilt))
+            last = now
+            if (moved <= STILL_THRESHOLD_DEG) return now
+        }
+        return last
     }
 
     /** Vero se la camera sa andare a un angolo; alla prima domanda lo chiede a lei. */
@@ -498,8 +521,8 @@ class GimbalController(
      * Porta il gimbal verso [targetPan]/[targetTilt] nell'arco di [stepSeconds], calcolando la
      * velocità necessaria a coprire l'errore residuo nel tempo del tick.
      *
-     * È la strada dei movimenti con una durata — video, timelapse, avvicinamenti lenti — che
-     * il comando di posizione della camera non sa fare: quello va sempre alla velocità piena.
+     * È la strada degli avvicinamenti lenti, che il comando di posizione della camera non sa
+     * fare: quello va sempre alla velocità piena. Quello che si registra passa da [followPath].
      */
     suspend fun driveTo(targetPan: Float, targetTilt: Float, stepSeconds: Float): Result<Unit> {
         integrateAppliedUntilNow()
@@ -514,6 +537,72 @@ class GimbalController(
         val panCommand = commandForRequestedFraction(panFraction, panAxis = true)
         val tiltCommand = commandForRequestedFraction(tiltFraction, panAxis = false)
         return sendVelocity(panCommand, tiltCommand)
+    }
+
+    /**
+     * Percorre [pathAt] per [durationSeconds], fluido: è il movimento che finisce nel video.
+     *
+     * I comandi li sceglie [PathFollower]. Se la camera sa dire dove si trova glielo si chiede di
+     * continuo, senza fermare i comandi: la stima fra una lettura e l'altra non fa in tempo a
+     * scivolare, e il tratto finisce dove deve invece che qualche grado prima.
+     */
+    suspend fun followPath(
+        durationSeconds: Float,
+        pathAt: (seconds: Float) -> Pair<Float, Float>,
+        onTick: (elapsedSeconds: Float) -> Unit = {},
+    ): Result<Unit> = coroutineScope {
+        val periodMs = (1000L / settings.value.gimbal.commandRateHz.coerceIn(MIN_PATH_RATE_HZ, 50)).coerceAtLeast(20L)
+        val follower = PathFollower(pathAt, periodMs / 1000f, commandRates(panAxis = true), commandRates(panAxis = false))
+        // Quanto la camera dice di essere lontana dalla stima; lo consuma il ciclo qui sotto.
+        val drift = java.util.concurrent.atomic.AtomicReference<Pair<Float, Float>?>(null)
+        val reader = if (_absolute.value == true) {
+            launch {
+                while (isActive) {
+                    val expected = _position.value
+                    commands.gimbalGetAngle(silent = true).getOrNull()?.let { angle ->
+                        val real = appFrame(angle)
+                        drift.set(real.pan - expected.pan to real.tilt - expected.tilt)
+                    }
+                    delay(PATH_READING_MS)
+                }
+            }
+        } else null
+
+        val startedAt = System.nanoTime()
+        var lastElapsed = 0f
+        var tick = 0L
+        var outcome: Result<Unit> = Result.success(Unit)
+        try {
+            while (isActive) {
+                val elapsed = ((System.nanoTime() - startedAt) / 1_000_000_000.0).toFloat()
+                if (elapsed >= durationSeconds) break
+                integrateAppliedUntilNow()
+                drift.getAndSet(null)?.let { (pan, tilt) ->
+                    _position.value = _position.value.let { it.copy(pan = it.pan + pan, tilt = it.tilt + tilt) }
+                }
+                val current = _position.value
+                val (pan, tilt) = follower.step(elapsed, elapsed - lastElapsed, current.pan, current.tilt)
+                lastElapsed = elapsed
+                // Un comando perso non ferma la ripresa: quello dopo arriva fra un istante.
+                sendVelocity(pan / 100f, tilt / 100f).onFailure { outcome = Result.failure(it) }
+                onTick(elapsed)
+                tick++
+                // A orario, non «fra un periodo»: così il tempo speso qui non allunga il passo.
+                delay((tick * periodMs - (System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(1L))
+            }
+        } finally {
+            reader?.cancel()
+        }
+        outcome
+    }
+
+    /** I gradi al secondo di ogni comando intero, da zero al più veloce misurato. */
+    private fun commandRates(panAxis: Boolean): FloatArray {
+        val profile = activeProfile()
+        val top = (if (profile.isValid) profile.fastestCommandPercent(panAxis) else 100)
+            .coerceAtMost(GimbalCalibrationProfile.MASSIMA_INTENSITA_COMANDO)
+        val full = maximumAngularSpeed(panAxis)
+        return FloatArray(top + 1) { command -> abs(profile.motionFraction(command / 100f, panAxis)) * full }
     }
 
     /** Tempo minimo stimato per raggiungere un punto, considerando entrambi gli assi. */
@@ -546,6 +635,11 @@ class GimbalController(
         profileOverride: GimbalCalibrationProfile? = null,
     ): Result<Unit> {
         stop()
+        // Dove la camera sa dire dove si trova, non si parte da una stima.
+        if (profileOverride == null && absoluteAvailable()) {
+            ensureAwake()
+            readAngle()
+        }
         val previous = overrideProfile
         overrideProfile = profileOverride
         val moved = try {
@@ -691,8 +785,10 @@ class GimbalController(
         integrateAppliedUntilNow()
         val result = commands.gimbalVelocity(panPercent, tiltPercent)
         if (result.isSuccess) {
-            appliedPanPercent = panPercent
-            appliedTiltPercent = tiltPercent
+            // Quello che è partito davvero, che è intero: tenere qui il numero con la virgola
+            // faceva credere alla stima una velocità che la camera non aveva mai ricevuto.
+            appliedPanPercent = (panPercent * 100f).roundToInt() / 100f
+            appliedTiltPercent = (tiltPercent * 100f).roundToInt() / 100f
             appliedSinceNanos = System.nanoTime()
         }
         return result
@@ -796,6 +892,15 @@ class GimbalController(
 
         /** Ogni quanto si rilegge l'angolo durante uno spostamento a gradi: una lettura costa 20-40 ms. */
         private const val ANGLE_POLL_MS = 80L
+
+        /** Quante volte si rilegge, al massimo, aspettando che la testa si fermi: circa due secondi. */
+        private const val SETTLE_READINGS = 20
+
+        /** Ogni quanto si chiede la posizione mentre si registra: i comandi non aspettano la risposta. */
+        private const val PATH_READING_MS = 250L
+
+        /** Sotto questo ritmo l'alternanza fra due comandi vicini comincia a vedersi. */
+        private const val MIN_PATH_RATE_HZ = 20
 
         /** Entro questo scarto il gimbal è arrivato: la camera rilegge esattamente l'angolo chiesto. */
         private const val ARRIVAL_TOLERANCE_DEG = 0.5f

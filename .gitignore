@@ -27,3 +27,9 @@ _temp/
 # La release firmata Persoft si distribuisce dal sito e dalla release GitHub:
 # tenerne una copia da 2 MB nel repo a ogni pubblicazione non serve a nessuno.
 dist/app-release-persoft.apk
+
+# Chiave personale dell'archivio dei log, mai nel repo
+tools/archivio/.token
+
+# Stato del compilatore Kotlin
+.kotlin/

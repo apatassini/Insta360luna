@@ -83,13 +83,44 @@ Come lo usa l'app:
   nel profilo, che serve solo alla navigazione a stima (sezioni 2-4).
 - **Lo zero di accensione** è un SET_ANGLE a 0/0, da qualunque lato. Dopo il mezzo giro fronte/selfie
   la posizione si rilegge: il selfie è a 180°, non a uno zero nuovo.
-- **Gli spostamenti con una durata** — video, timelapse, il «vai al punto» con i secondi — restano
-  a velocità, perché SET_ANGLE va solo a fondo scala; all'arrivo un SET_ANGLE rifinisce la posa
-  esatta (non durante la calibrazione, che misura proprio la corsa a velocità).
+- **Un punto si salva con l'angolo letto** a gimbal fermo (`settledPosition`), non con la stima
+  (dal 24/12/2026). Quel giorno il punto A era stato salvato a pan 12,4° mentre la camera, al primo
+  SET_ANGLE, ne dichiarava -40,9°. I punti salvati a stima (`Waypoint.readFromCamera` falso) su
+  una camera che sa dire l'angolo non si percorrono: l'app chiede di aggiornarli con «Qui».
+- **Al punto di partenza si va con SET_ANGLE**, prima di registrare. Il «vai al punto» con i secondi
+  va invece a velocità, e all'arrivo un SET_ANGLE rifinisce la posa esatta (non durante la
+  calibrazione, che misura proprio la corsa a velocità).
+- **Il movimento che si registra** — video e timelapse — resta a velocità, perché SET_ANGLE va solo a
+  fondo scala: è descritto qui sotto.
+- **Le immagini non spostano più il gimbal** dove l'angolo si legge: la miniatura si confronta e
+  l'esito va nel log, niente impulsi. Il 31/10 quattro impulsi avevano portato il tilt da 1,6° a
+  3,96° partendo da una posa esatta. Sui firmware vecchi la correzione visiva resta.
 - Le letture ripetute durante uno spostamento non vanno nel log (`requestRaw(silent = true)`):
   dieci al secondo coprirebbero tutto il resto. Il primo GET di ogni connessione sì.
 - **Ogni tratto di video e timelapse parte dalla posizione letta**, non da quella stimata: la
   stima può scivolare lungo un tratto, ma non si porta dietro l'errore dei tratti prima.
+
+### Il movimento del video, senza scatti (`followPath`, 24/12/2026)
+
+La camera accetta solo percentuali intere, e un gradino vale 0,65 °/s: un tratto lento cade quasi
+sempre in mezzo a due comandi. Il ciclo di prima calcolava, dieci volte al secondo, la velocità
+come «errore diviso il tempo di un giro»; il comando partiva arrotondato, ma la stima teneva il numero
+con la virgola. Simulato sul tratto del 24/12 (-71,2° di pan e +2,9° di tilt in 30 s): venti
+cambi di velocità sul pan, cento sul tilt fra 0 e 1%, e arrivo 5,4° prima del punto.
+
+Adesso (`PathFollower`):
+
+- la velocità è quella **del percorso**, più un ritocco lento verso la posizione vera (0,6 al
+  secondo per grado di errore, mai oltre 0,3 °/s o il 15% della velocità);
+- fra due comandi interi si **alterna**, quaranta volte al secondo (`commandRateHz`), tenendo il conto
+  dei gradi dovuti: la media è esatta e l'inerzia della testa — un terzo di secondo — smussa il resto;
+- la stima integra il comando **intero che è partito**, e ogni 250 ms si corregge con un GET_ANGLE
+  che non ferma i comandi;
+- a fine tratto c'è solo lo stop, niente ultimo colpo verso il punto.
+
+`PathFollowerTest` lo prova contro un gimbal finto con curva e inerzia misurate. **Sulla camera
+vera non è ancora stato provato**: come la testa risponde a impulsi di 25 ms all'1% lo dirà il
+primo video.
 
 ### La calibrazione a gradi: la fa l'app, in un minuto
 

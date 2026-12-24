@@ -55,6 +55,8 @@ data class Waypoint(
     val previewJpegBase64: String? = null,
     /** Punto assoluto generato dalla griglia panorama; non richiede una miniatura manuale. */
     val generatedByPanoramaPlanner: Boolean = false,
+    /** Gli angoli li ha letti la camera quando il punto è stato memorizzato; falso = erano una stima. */
+    val readFromCamera: Boolean = false,
 ) {
     val needsRecapture: Boolean get() = positionModelVersion < CURRENT_POSITION_MODEL_VERSION
 
@@ -172,6 +174,10 @@ data class TimelapseSequence(
 
     val hasUnverifiedManualWaypoints: Boolean
         get() = waypoints.any { !it.generatedByPanoramaPlanner && it.previewJpegBase64 == null }
+
+    /** Punti salvati a stima: dove la camera sa dire l'angolo vero non sono più attendibili. */
+    val hasEstimatedWaypoints: Boolean
+        get() = waypoints.any { !it.generatedByPanoramaPlanner && !it.readFromCamera }
 
     /** Durata effettiva di ogni tratto, coerente con la modalità scelta. */
     fun legDurations(): List<Float> {
